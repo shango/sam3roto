@@ -10,6 +10,10 @@
 - `store`: versioned `masks.sqlite` (WAL, COCO RLE), job undo, cleanup.
 - Engine process with JSON-RPC transport, `SamAdapter` protocol, `FakeSamAdapter`, chunked propagation with anchors, in/out, cancel and OOM retry; model-frame JPEG cache; `sam3roto-cli`.
 - `engine.shutdown` RPC method (docs/decisions/0001).
+- `export`: Cryptomatte writer (MurmurHash3_x86_32 port, uint32_to_float32, manifest metadata, 6 FLOAT rank pairs, ZIP), holdouts and layer order, per-object HALF alpha, `export_manifest.json` v1, frame range and naming templates; `sam3roto-cli export`; `tools/decode_crypto.py` (FR-EXP-01/02/06/07, docs/decisions/0003).
+
+### Fixed
+- `io.exr.write_exr` wrote FLOAT when every channel asked for the same format (OIIO ignores uniform `channelformats`). All-HALF files, including `write_rgb` and synthetic plates, are now really HALF.
 
 ### Changed
 - Spline tracker works on the shape's bounding box (distance fields with a 32 px margin, contour extraction, drift-guard IoU), exact vs full frame: 2048x1080 solve went from 0.9 to 13-21 fps per 32-point shape (NFR-05, `test_spline_solve_throughput_at_2k`, marker `slow`). `tools/spline_bench.py --size WxH`; its fps now excludes flow, which is per shot and shared.
