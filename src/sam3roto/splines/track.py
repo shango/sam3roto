@@ -13,7 +13,7 @@ from scipy import ndimage
 from scipy.optimize import least_squares
 
 from sam3roto.splines.bezier import cubic, rasterize
-from sam3roto.splines.fit import contour_from_mask
+from sam3roto.splines.fit import _reparam, contour_from_mask
 from sam3roto.splines.flow import sample
 
 
@@ -185,10 +185,13 @@ def _rotate(v: np.ndarray, ang: np.ndarray) -> np.ndarray:
 
 
 class HandleModel:
-    """Stage 4 step 5: handle directions from neighbour points, lengths by least squares.
+    """Stage 4 step 5: handles from neighbour points, fitted to the contour.
 
-    Directions are the key frame's handle directions expressed relative to the neighbour
-    chord (so corners stay corners); lengths are solved per segment against the contour.
+    Fallback directions are the key frame's handle directions expressed relative to the
+    neighbour chord (so corners stay corners). When the frame's contour is usable, both
+    handles of every segment are solved by linear least squares against the contour run
+    between its anchors; smooth (non-corner) anchors then get a shared tangent direction so
+    the curve stays G1, and lengths are re-solved for those directions.
     """
 
     def __init__(self, key: np.ndarray) -> None:
@@ -201,38 +204,93 @@ class HandleModel:
         self.in_ratio = np.linalg.norm(self.in_dir, axis=1) / np.roll(chord, 1)
         self.in_dir /= np.linalg.norm(self.in_dir, axis=1, keepdims=True) + 1e-12
         self.out_dir /= np.linalg.norm(self.out_dir, axis=1, keepdims=True) + 1e-12
+        cos = -np.einsum("ij,ij->i", self.in_dir, self.out_dir)
+        self.smooth = cos > 0.995  # in and out handles collinear at the key frame
 
     def handles(self, pts: np.ndarray, contour: np.ndarray | None) -> np.ndarray:
         n = len(pts)
         ang = _local_frames(pts)
-        d_in, d_out = _rotate(self.in_dir, ang), _rotate(self.out_dir, ang)
         chord = np.linalg.norm(np.roll(pts, -1, axis=0) - pts, axis=1)
-        a = self.out_ratio * chord  # out length at i
-        b = np.roll(self.in_ratio, -1) * chord  # in length at i + 1
-        if contour is not None:
-            idx = np.argmin(np.linalg.norm(contour[None] - pts[:, None], axis=2), axis=1)
-            steps = (np.roll(idx, -1) - idx) % len(contour)
-            if steps.sum() == len(contour):  # anchors appear in contour order
-                for i in range(n):
-                    j = (i + 1) % n
-                    run = contour[(idx[i] + np.arange(steps[i] + 1)) % len(contour)]
-                    if len(run) >= 4:
-                        a[i], b[i] = _solve_lengths(pts[i], pts[j], d_out[i], d_in[j], run,
-                                                    a[i], b[i])  # fmt: skip
+        v_out = _rotate(self.out_dir, ang) * (self.out_ratio * chord)[:, None]
+        v_in = _rotate(self.in_dir, ang) * (self.in_ratio * np.roll(chord, 1))[:, None]
+        runs = _contour_runs(pts, contour)
+        if runs is not None:
+            for i, run in enumerate(runs):
+                j = (i + 1) % n
+                fit = _free_handles(pts[i], pts[j], run)
+                if fit is not None:
+                    v_out[i], v_in[j] = fit
+            # Shared tangent at smooth anchors, then lengths for those directions.
+            u_out = v_out / (np.linalg.norm(v_out, axis=1, keepdims=True) + 1e-12)
+            u_in = v_in / (np.linalg.norm(v_in, axis=1, keepdims=True) + 1e-12)
+            shared = u_out - u_in
+            shared /= np.linalg.norm(shared, axis=1, keepdims=True) + 1e-12
+            d_out = np.where(self.smooth[:, None], shared, u_out)
+            d_in = np.where(self.smooth[:, None], -shared, u_in)
+            for i, run in enumerate(runs):
+                j = (i + 1) % n
+                a0 = float(np.linalg.norm(v_out[i]))
+                b0 = float(np.linalg.norm(v_in[j]))
+                a, b = _solve_lengths(pts[i], pts[j], d_out[i], d_in[j], run, a0, b0)
+                v_out[i], v_in[j] = d_out[i] * a, d_in[j] * b
         out = np.empty((n, 6))
         out[:, :2] = pts
-        out[:, 4:6] = pts + d_out * a[:, None]
-        out[:, 2:4] = pts + d_in * np.roll(b, 1)[:, None]
+        out[:, 2:4] = pts + v_in
+        out[:, 4:6] = pts + v_out
         return out
 
 
-def _solve_lengths(
-    p0: np.ndarray, p3: np.ndarray, d0: np.ndarray, d3: np.ndarray, run: np.ndarray,
-    a0: float, b0: float,
-) -> tuple[float, float]:  # fmt: skip
-    """Linear least squares for the two handle lengths of one segment."""
+def _contour_runs(pts: np.ndarray, contour: np.ndarray | None) -> list[np.ndarray] | None:
+    """Contour samples between consecutive anchors, or None if they are out of order."""
+    if contour is None:
+        return None
+    m = len(contour)
+    idx = np.argmin(np.linalg.norm(contour[None] - pts[:, None], axis=2), axis=1)
+    steps = (np.roll(idx, -1) - idx) % m
+    if steps.sum() != m or (steps < 3).any():
+        return None
+    return [contour[(idx[i] + np.arange(steps[i] + 1)) % m] for i in range(len(pts))]
+
+
+def _free_handles(
+    p0: np.ndarray, p3: np.ndarray, run: np.ndarray
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Least-squares P1, P2 of one cubic with fixed ends; returns handle vectors."""
+
+    def lsq(u: np.ndarray) -> np.ndarray:
+        b = np.stack([(1 - u) ** 3, 3 * (1 - u) ** 2 * u, 3 * (1 - u) * u**2, u**3], axis=1)
+        rhs = run - np.outer(b[:, 0], p0) - np.outer(b[:, 3], p3)
+        sol, *_ = np.linalg.lstsq(b[:, 1:3], rhs, rcond=None)
+        return sol
+
+    u = _chord(run)
+    sol = lsq(u)
+    for _ in range(2):
+        u = _reparam(np.array([p0, sol[0], sol[1], p3]), run, u)
+        sol = lsq(u)
+    chord = float(np.linalg.norm(p3 - p0))
+    vo, vi = sol[0] - p0, sol[1] - p3
+    if not (0 < np.linalg.norm(vo) < 1.5 * chord and 0 < np.linalg.norm(vi) < 1.5 * chord):
+        return None
+    return vo, vi
+
+
+def _chord(run: np.ndarray) -> np.ndarray:
     d = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(run, axis=0), axis=1))])
-    u = d / d[-1] if d[-1] > 0 else np.linspace(0, 1, len(run))
+    return d / d[-1] if d[-1] > 0 else np.linspace(0, 1, len(run))
+
+
+def _solve_lengths(
+    p0: np.ndarray,
+    p3: np.ndarray,
+    d0: np.ndarray,
+    d3: np.ndarray,
+    run: np.ndarray,
+    a0: float,
+    b0: float,
+) -> tuple[float, float]:
+    """Linear least squares for the two handle lengths of one segment."""
+    u = _chord(run)
     b1, b2 = 3 * (1 - u) ** 2 * u, 3 * (1 - u) * u**2
     base = cubic(np.array([p0, p0, p3, p3]), u)
     A = np.stack([(b1[:, None] * d0).ravel(), (b2[:, None] * d3).ravel()], axis=1)

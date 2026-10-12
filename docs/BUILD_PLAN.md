@@ -51,6 +51,7 @@ Per PRD 17.2: one branch per milestone, `m<N>-<topic>`, merged to `main` when it
 
 Newest first. One line per chunk.
 
+- 2026-10-12: A9 in progress on `m5-splines`: stage 1 cleanup, stage 3 fit, stage 4 tracker + metrics + `tools/spline_bench.py` done. Car 40f: p95 GT slide static 0.37, rotate 2.47, translate 1.87 px; fit IoU 0.96-0.98 all motions except occlusion/enter (need stage 2). ~18 fps at 480x320. Decision 0002 (flow prediction) needs sign-off. Todo: stage 2 contour tracks, stage 5 re-key, stage 6 smoothing + RDP, stability tests + thresholds.toml, orchestrator + splines/<obj>.json, 2K perf (crop EDT to bbox).
 - 2026-10-12: First real plate (plates/ELOT0191_pl01_raw_4K_v01, UHD half DWAA, 1001-1240, linear sRGB confirmed; person in car). Model frames 2048x1152 look correct, gain 0.904. Model-frame build 18x faster via LUT.
 - 2026-10-12: A4, A5, A7 done on `m1-engine-store`: engine + CLI run end to end with FakeSamAdapter; crash-safety (NFR-08) passes on Linux. Remaining M1 exit for B: CLI on a real shot with Sam31Adapter. Next: A9 splines (largest risk), then A8, A10.
 - 2026-10-12: A1-A3, A6 done on `m0-spike`, merged to main. M0 GPU exit criteria (SAM spike, fps, VRAM, API notes) remain for B2.
