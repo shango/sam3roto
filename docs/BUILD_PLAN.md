@@ -37,6 +37,7 @@ Rule: no code path on Linux may import `torch` or `sam3`. The engine runs on Lin
 | B1 | `uv sync --extra engine` with torch 2.10.0+cu128, triton-windows, sam3 pinned commit | 3, M0 |
 | B2 | M0 spike: SAM 3.1 on a real 2K EXR shot; write `docs/sam3_api_notes.md`; record fps and peak VRAM | M0 |
 | B3 | Real `Sam31Adapter` behind `SamAdapter`; GPU tests (`-m gpu`) | 7, 14 |
+| B3a | LTX-2.5 Alpha Gen spike (decision 0004, proposed): Alpha Gen on an ELOT0191 crop vs SAM 3.1 logits coverage; peak VRAM, time per 121-frame chunk, INT8 vs NVFP4, cached empty-prompt check, edge comparison in Nuke. **Needs an RTX 5090**, not the A4000. Build 0004 items 1 to 5 only if it wins | 2, 10.1, 0004 |
 | B4 | Revisit decision 0002 (spline flow prediction, re-key) on real SAM masks, then freeze `tests/thresholds.toml` from real measurements | 9, 14 |
 | B5 | UI end-to-end with real engine, named pipes (`AF_PIPE`), preflight | M2, M3 |
 | B6 | Nuke (`nuke -t`) and Silhouette (MCP) round-trip tests | M6 |
@@ -53,6 +54,7 @@ Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
 
+- 2026-10-12 (planning, no code): artist GPU is RTX 5090 32 GB (PRD 3, 16 updated). Decision 0004 proposed: LTX-2.5 Alpha Gen as soft-edge matte pass gated by SAM masks; LTX-2.x Community License approved by the user. New B3a spike after B3. B1 to B4 unchanged.
 - 2026-10-12 (end of session 2, last Linux session): manifest switched to pixel-float bits for Nuke (user's call, decision 0003); `m4-export` merged to main; `jsonschema` approved. Next session on the Windows GPU box: see HANDOFF.md "First steps on the Windows box".
 - 2026-10-12 (session 2): A8 export on `m4-export`: Cryptomatte + alpha + manifest + CLI, decoder test within 1e-6; fixed write_exr uniform-format bug (HALF was written as FLOAT). 187 tests pass. Decision 0003. Next: A10 `.rbj` + importers.
 - 2026-10-12 (session 2): decision 0002 signed off by the user (revisit in B4 on real masks); `m5-splines` merged to main. Next: A8 export on `m4-export`.
