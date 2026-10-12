@@ -53,6 +53,7 @@ Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
 
+- 2026-10-12 (session 2): A9 2K perf on `m5-splines`: bbox-cropped distance fields, contours and IoU (exact). 2048x1080: 0.9 -> 13-21 fps per 32-pt shape, NFR-05 met on the WSL box (slow test). 168 tests pass. Next: real-mask run, then merge after decision 0002 sign-off, then A8.
 - 2026-10-12 (end of session 1): A9 stages 1-6 + pipeline + storage + stability tests done on `m5-splines` (pushed, not merged; needs decision 0002 sign-off). 162 tests pass, 2 strict xfails = known gaps. Next: real-mask run, 2K perf, then A8 export.
 - 2026-10-12: A9 in progress on `m5-splines`: stage 1 cleanup, stage 3 fit, stage 4 tracker + metrics + `tools/spline_bench.py` done. Car 40f: p95 GT slide static 0.37, rotate 2.47, translate 1.87 px; fit IoU 0.96-0.98 all motions except occlusion/enter (need stage 2). ~18 fps at 480x320. Decision 0002 (flow prediction) needs sign-off. Todo: stage 2 contour tracks, stage 5 re-key, stage 6 smoothing + RDP, stability tests + thresholds.toml, orchestrator + splines/<obj>.json, 2K perf (crop EDT to bbox).
 - 2026-10-12: First real plate (plates/ELOT0191_pl01_raw_4K_v01, UHD half DWAA, 1001-1240, linear sRGB confirmed; person in car). Model frames 2048x1152 look correct, gain 0.904. Model-frame build 18x faster via LUT.

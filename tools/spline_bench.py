@@ -28,6 +28,8 @@ class Case:
     frames: int = 40
     key: int = 0
     seed: int = 0
+    width: int = 480
+    height: int = 320
 
 
 @dataclass
@@ -49,9 +51,9 @@ def run(case: Case, settings: TrackSettings | None = None) -> Result:
         shape=case.shape,
         motion=case.motion,
         frames=case.frames,
-        width=480,
-        height=320,
-        radius=70,
+        width=case.width,
+        height=case.height,
+        radius=70 * case.height / 320,
         sam_noise=case.noise,
         seed=case.seed,
     )
@@ -73,6 +75,12 @@ def run(case: Case, settings: TrackSettings | None = None) -> Result:
     key = case.key if shot.visible[case.key].all() else int(np.argmax(shot.visible.all(axis=1)))
     case.key = key
     key_shape = fit_shape(contour_from_mask(masks[key]), FitSettings())
+    # Flow is per shot, shared by all shapes and cached on disk (PRD 8), so NFR-05 times the
+    # solve alone.
+    for t in range(key, case.frames - 1):
+        flows(t, t + 1)
+    for t in range(key, 0, -1):
+        flows(t, t - 1)
     t0 = time.perf_counter()
     tr = track(key_shape, key, masks, flows, settings)
     dt = time.perf_counter() - t0
@@ -99,14 +107,16 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--shape", default="car")
     ap.add_argument("--frames", type=int, default=40)
+    ap.add_argument("--size", default="480x320", help="WxH, e.g. 2048x1080 for NFR-05")
     a = ap.parse_args()
+    width, height = (int(v) for v in a.size.split("x"))
     print(
         f"{'motion':10} {'noise':5} {'N':>3} {'gt95':>6} {'gtmean':>6} {'flow95':>6} "
         f"{'iou':>6} {'ioumin':>6} {'flag':>4} {'fps':>5}"
     )
     for motion in MOTIONS:
         for noise in (False, True):
-            r = run(Case(a.shape, motion, noise, a.frames))
+            r = run(Case(a.shape, motion, noise, a.frames, width=width, height=height))
             print(
                 f"{motion:10} {noise!s:5} {r.points:3d} {r.gt_slide_p95:6.2f} "
                 f"{r.gt_slide_mean:6.2f} {r.flow_slide_p95:6.2f} {r.iou_mean:6.3f} "

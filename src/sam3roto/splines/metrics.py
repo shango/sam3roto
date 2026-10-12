@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from sam3roto.splines.bezier import rasterize
+from sam3roto.splines.bezier import coverage_iou
 from sam3roto.splines.track import tangents
 
 
@@ -28,9 +28,7 @@ def slide_vs_ground_truth(points: np.ndarray, outline: np.ndarray, key: int) -> 
 
 def fit_iou(shape: np.ndarray, mask: np.ndarray) -> float:
     """IoU of the spline rasterised at 4x supersampling vs the cleaned mask."""
-    r = rasterize(shape, *mask.shape, supersample=4) >= 0.5
-    m = mask >= 0.5
-    return float((r & m).sum() / max((r | m).sum(), 1))
+    return coverage_iou(shape, mask)
 
 
 def key_density(kept_keys: int, frames: int) -> float:

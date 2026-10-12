@@ -67,3 +67,35 @@ def test_contour_is_largest_and_subpixel() -> None:
     assert c[:, 0].min() == pytest.approx(29.5, abs=0.01)
     assert c[:, 1].max() == pytest.approx(59.5, abs=0.01)
     assert signed_area(c) > 0
+
+
+def _full_frame_contour(soft: np.ndarray, level: float = 0.5) -> np.ndarray:
+    from skimage.measure import find_contours
+
+    from sam3roto.splines.fit import resample_closed
+
+    best = max(find_contours(np.pad(soft.astype(np.float64), 1), level), key=len)
+    xy = best[:, ::-1] - 1.0
+    xy = xy[:-1] if np.allclose(xy[0], xy[-1]) else xy
+    return resample_closed(xy if signed_area(xy) > 0 else xy[::-1])
+
+
+@pytest.mark.parametrize("offset", [(0, 0), (-150, -110)])  # middle, cut by the frame corner
+def test_cropped_contour_matches_full_frame(offset: tuple[int, int]) -> None:
+    """Contour extraction on the mask's bounding box gives the full-frame result."""
+    cov = np.roll(_shot("car").coverage[0], offset, axis=(1, 0))
+    if offset != (0, 0):
+        cov[:, 160:] = 0  # drop the wrapped copies: only the top-left corner piece is left
+        cov[120:, :] = 0
+    np.testing.assert_allclose(contour_from_mask(cov), _full_frame_contour(cov), atol=1e-9)
+
+
+def test_coverage_iou_matches_full_frame_raster() -> None:
+    from sam3roto.splines.bezier import coverage_iou
+
+    shot = _shot("star")
+    s = fit_shape(contour_from_mask(shot.coverage[0]), FitSettings())
+    for dx, dy in [(0.0, 0.0), (3.3, -2.1), (-140.0, -100.0)]:  # last one partly off frame
+        moved = s + np.tile([dx, dy], 3)
+        full = _iou(rasterize(moved, 240, 320) >= 0.5, shot.coverage[0] >= 0.5)
+        assert coverage_iou(moved, shot.coverage[0]) == pytest.approx(full, abs=1e-12)

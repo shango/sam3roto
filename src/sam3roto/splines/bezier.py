@@ -35,12 +35,43 @@ def evaluate(shape: np.ndarray, per_segment: int = 32) -> np.ndarray:
     return cubic(segments(shape), t).reshape(-1, 2)
 
 
-def rasterize(shape: np.ndarray, height: int, width: int, supersample: int = 4) -> np.ndarray:
-    """Anti-aliased coverage (H, W) float32 in 0..1, rendered at `supersample`x."""
+def rasterize(
+    shape: np.ndarray,
+    height: int,
+    width: int,
+    supersample: int = 4,
+    origin: tuple[int, int] = (0, 0),
+) -> np.ndarray:
+    """Anti-aliased coverage (H, W) float32 in 0..1, rendered at `supersample`x.
+
+    `origin` is the plate pixel (x, y) at the top-left of the rendered region.
+    """
     ss = supersample
-    poly = evaluate(shape, 48)
+    poly = evaluate(shape, 48) - np.asarray(origin, np.float64)
     big = np.zeros((height * ss, width * ss), np.uint8)
     pts = np.round(((poly + 0.5) * ss - 0.5) * 16).astype(np.int32)
     cv2.fillPoly(big, [pts], 255, cv2.LINE_8, shift=4)
     small = cv2.resize(big, (width, height), interpolation=cv2.INTER_AREA)
     return small.astype(np.float32) / 255.0
+
+
+def coverage_iou(shape: np.ndarray, mask: np.ndarray) -> float:
+    """IoU of the shape rasterised at 4x vs `mask` >= 0.5, over their joint bounding box.
+
+    The curve lies inside the hull of its control points, so nothing outside the box of the
+    points, handles and mask can contribute.
+    """
+    h, w = mask.shape
+    ys, xs = np.nonzero(mask >= 0.5)
+    pts = shape.reshape(-1, 2)
+    x0 = int(np.floor(min(pts[:, 0].min(), xs.min(initial=w)))) - 1
+    y0 = int(np.floor(min(pts[:, 1].min(), ys.min(initial=h)))) - 1
+    x1 = int(np.ceil(max(pts[:, 0].max(), xs.max(initial=0)))) + 2
+    y1 = int(np.ceil(max(pts[:, 1].max(), ys.max(initial=0)))) + 2
+    x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, w), min(y1, h)
+    if x1 <= x0 or y1 <= y0:
+        return 1.0
+    r = rasterize(shape, y1 - y0, x1 - x0, origin=(x0, y0)) >= 0.5
+    m = mask[y0:y1, x0:x1] >= 0.5
+    union = (r | m).sum()
+    return float((r & m).sum() / union) if union else 1.0

@@ -39,12 +39,19 @@ def resample_closed(poly: np.ndarray, step: float = SAMPLE_PX) -> np.ndarray:
 
 def contour_from_mask(soft: np.ndarray, level: float = 0.5) -> np.ndarray:
     """Largest closed contour of a soft mask as (M, 2) x, y, clockwise, ~1 px spacing."""
-    padded = np.pad(np.asarray(soft, dtype=np.float64), 1)
+    above = soft >= level
+    rows, cols = np.flatnonzero(above.any(axis=1)), np.flatnonzero(above.any(axis=0))
+    if not len(rows):
+        raise ValueError("mask has no contour")
+    # Crop to the region above `level` plus a 1 px ring: every crossing is inside it.
+    y0, x0 = max(int(rows[0]) - 1, 0), max(int(cols[0]) - 1, 0)
+    crop = soft[y0 : int(rows[-1]) + 2, x0 : int(cols[-1]) + 2]
+    padded = np.pad(np.asarray(crop, dtype=np.float64), 1)
     contours = find_contours(padded, level)
     if not contours:
         raise ValueError("mask has no contour")
     best = max(contours, key=lambda c: abs(signed_area(c[:, ::-1])))
-    xy = best[:, ::-1] - 1.0  # (row, col) -> (x, y), undo padding
+    xy = best[:, ::-1] - 1.0 + (x0, y0)  # (row, col) -> (x, y), undo padding and crop
     if np.allclose(xy[0], xy[-1]):
         xy = xy[:-1]
     if signed_area(xy) < 0:

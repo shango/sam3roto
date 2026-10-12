@@ -1,6 +1,6 @@
 # Handoff: SAM 3 Roto build
 
-Last updated: 2026-10-12, end of session 1. Read this first, then `docs/BUILD_PLAN.md` (status table + handoff log), then the PRD sections for the work you pick up.
+Last updated: 2026-10-12, session 2. Read this first, then `docs/BUILD_PLAN.md` (status table + handoff log), then the PRD sections for the work you pick up.
 
 ## Where things are
 
@@ -9,7 +9,7 @@ Last updated: 2026-10-12, end of session 1. Read this first, then `docs/BUILD_PL
 | Repo | `/home/sgold/dev/repos/pproto` (local folder name), remote `github.com/shango/sam3roto` (private) |
 | Branches | `main` has M0 + M1 CPU subsets merged. `m5-splines` is active, pushed, **not merged** |
 | CI | GitHub Actions on `windows-latest`: ruff, pyright, pytest. Green on `main` |
-| Tests | 162 passed + 2 strict xfails (known gaps), about 2.5 min locally |
+| Tests | 168 passed + 2 strict xfails (known gaps), about 2 min locally; `-m slow` adds the NFR-05 2K throughput test |
 | Machine now | Linux/WSL2, no GPU (Phase A). Windows GPU box later (Phase B) |
 | Test plate | `plates/ELOT0191_pl01_raw_4K_v01/` (git-ignored): UHD 3840x2160, half, DWAA, frames 1001-1240, linear sRGB (confirmed by user), person in a car. Project at `plates/ELOT0191.s3r` |
 
@@ -43,7 +43,7 @@ Last updated: 2026-10-12, end of session 1. Read this first, then `docs/BUILD_PL
   - thin sharp tips plus 2 px jitter plus non-rigid motion
   - occluder-cut edges; the drift guard flags these as "needs key", which is tested
 - **Drift:** chained-flow drift is about 2.5-3.5 px p95 over 40 frames of rotation. Next lever: key-frame-anchored flow refinement, then CoTracker3 (PRD 15 budgets +20%).
-- **2K performance not measured.** About 20 fps at 480x320. At plate resolution the per-frame distance transform will dominate, so crop the EDT and affine region to the shape's bounding box. NFR-05 target is 10 fps per 32-point shape.
+- **2K performance: done.** Distance fields (`track.DistanceField`, bbox + 32 px), contour extraction and drift-guard IoU are cropped to the shape, exact vs full frame (tested). 2048x1080: 13-21 fps per 32-point shape on the WSL box, flow excluded (it is per shot, cached). DIS flow itself is about 0.12-0.17 s per 2K frame pair; the flow cache (PRD 8) is not built yet. Re-check NFR-05 on the artists' 8-core CPU in Phase B.
 - **Overscan:** `read_rgb` returns the data window, and model frames assume data window = display window. Open decision for M4 (PRD 16).
 - **Warnings:** `pycocotools` warns under numpy 2 (DeprecationWarning in `mask.decode`). Harmless now; left visible on purpose.
 - **BLAS threading:** OpenBLAS is pinned to 1 thread in `sam3roto/__init__.py` and `tests/conftest.py`; small solves were 4x slower when multithreaded. Anything importing numpy before `sam3roto` must set `OPENBLAS_NUM_THREADS=1` itself, as `tools/spline_bench.py` does.
@@ -52,7 +52,6 @@ Last updated: 2026-10-12, end of session 1. Read this first, then `docs/BUILD_PL
 
 1. **Finish A9:**
    - run `solve_object` on real masks from the plate. This needs masks; with no GPU, use `FakeSamAdapter` flood fill or hand-made masks.
-   - 2K performance work (bbox crop), then a perf test for NFR-05
    - merge `m5-splines` into `main` once the user signs off decision 0002
 2. **A8 export:** Cryptomatte writer (MurmurHash3 port, uint32_to_float32, manifest, FLOAT/ZIP, rank pairs, holdouts, layer order) + pure-Python decoder test; per-object alpha; `export_manifest.json`. Use `io/exr.write_exr`, which handles per-channel formats. Note: OpenEXR stores channels sorted by name.
 3. **A10:** `.rbj` writer + `schemas/rbj_v1.schema.json` (adding `jsonschema` needs user approval), Nuke and Silhouette importers (untestable on Linux, test in B6).

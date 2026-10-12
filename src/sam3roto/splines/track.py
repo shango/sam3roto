@@ -12,7 +12,7 @@ import numpy as np
 from scipy import ndimage
 from scipy.optimize import least_squares
 
-from sam3roto.splines.bezier import cubic, rasterize
+from sam3roto.splines.bezier import coverage_iou, cubic
 from sam3roto.splines.fit import _reparam, contour_from_mask
 from sam3roto.splines.flow import sample
 
@@ -55,18 +55,67 @@ def normals(pts: np.ndarray) -> np.ndarray:
     return np.stack([t[:, 1], -t[:, 0]], axis=1)
 
 
-def signed_distance(soft: np.ndarray) -> np.ndarray:
-    """Approximate signed distance to the 0.5 contour, px, positive outside."""
+def _bbox(inside: np.ndarray, margin: int) -> tuple[int, int, int, int] | None:
+    """(x0, y0, x1, y1) of the True pixels grown by `margin`, clipped to the array."""
+    rows, cols = np.flatnonzero(inside.any(axis=1)), np.flatnonzero(inside.any(axis=0))
+    if not len(rows):
+        return None
+    h, w = inside.shape
+    return (
+        max(int(cols[0]) - margin, 0),
+        max(int(rows[0]) - margin, 0),
+        min(int(cols[-1]) + 1 + margin, w),
+        min(int(rows[-1]) + 1 + margin, h),
+    )
+
+
+@dataclass(frozen=True)
+class DistanceField:
+    """Signed distance to the 0.5 contour on a crop around the mask, px, positive outside.
+
+    Exact inside the crop: every inside pixel is in the mask's bounding box, so the nearest
+    edge pixel of any crop pixel is in the crop too. Samples beyond the crop clamp to its
+    border, `SD_MARGIN` px from the mask; control points live within a few px of the edge.
+    """
+
+    d: np.ndarray
+    gx: np.ndarray
+    gy: np.ndarray
+    x0: int
+    y0: int
+
+    def at(self, pts: np.ndarray) -> np.ndarray:
+        return sample(self.d, pts - (self.x0, self.y0))
+
+    def grad(self, pts: np.ndarray) -> np.ndarray:
+        q = pts - (self.x0, self.y0)
+        return np.stack([sample(self.gx, q), sample(self.gy, q)], axis=1)
+
+
+SD_MARGIN = 32  # px
+
+
+def signed_distance(soft: np.ndarray) -> DistanceField:
+    """Distance field of `soft` (FR-SPL-03), on the mask's bounding box plus `SD_MARGIN`."""
     inside = soft >= 0.5
-    d_in = np.asarray(ndimage.distance_transform_edt(inside))
-    d_out = np.asarray(ndimage.distance_transform_edt(~inside))
-    return np.where(inside, 0.5 - d_in, d_out - 0.5).astype(np.float32)
+    box = _bbox(inside, SD_MARGIN)
+    if box is None:  # empty mask: everything is far outside
+        far = np.full((1, 1), float(SD_MARGIN), np.float32)
+        zero = np.zeros((1, 1), np.float32)
+        return DistanceField(far, zero, zero, 0, 0)
+    x0, y0, x1, y1 = box
+    crop = inside[y0:y1, x0:x1]
+    d_in = np.asarray(ndimage.distance_transform_edt(crop))
+    d_out = np.asarray(ndimage.distance_transform_edt(~crop))
+    d = np.where(crop, 0.5 - d_in, d_out - 0.5).astype(np.float32)
+    gy, gx = (np.asarray(g) for g in np.gradient(d))
+    return DistanceField(d, gx, gy, x0, y0)
 
 
-def affine_motion(flow: np.ndarray, soft: np.ndarray, depth: float) -> np.ndarray | None:
+def affine_motion(flow: np.ndarray, sd: DistanceField, depth: float) -> np.ndarray | None:
     """Robust (Huber) affine fit to the flow deep inside the mask; (2, 3) or None."""
-    inside = np.asarray(ndimage.distance_transform_edt(soft >= 0.5)) > depth
-    ys, xs = np.nonzero(inside)
+    ys, xs = np.nonzero(sd.d < 0.5 - depth)  # more than `depth` px inside
+    xs, ys = xs + sd.x0, ys + sd.y0
     if len(xs) < 50:
         return None
     step = max(1, len(xs) // 4000)
@@ -87,17 +136,16 @@ def predict(
     pts: np.ndarray,
     flow: np.ndarray,
     settings: TrackSettings,
-    soft: np.ndarray | None = None,
-    sd: np.ndarray | None = None,
+    sd: DistanceField | None = None,
 ) -> np.ndarray:
     """Stage 4 step 2: flow prediction for each control point.
 
     Local flow is the median on short normal segments inside and outside the curve (inside
-    only when they disagree). Flow near a motion boundary is blurred, so when `soft` (the
-    current mask) is given, the shape's affine motion from deep-interior flow is used and the
-    local flow only where it deviates from it by more than `local_px` (non-rigid parts), and
-    only for points within `edge_px` of the edge (`sd`): a point that has left the object
-    samples background flow and would be left behind.
+    only when they disagree). Flow near a motion boundary is blurred, so when `sd` (the current
+    mask's distance field) is given, the shape's affine motion from deep-interior flow is used
+    and the local flow only where it deviates from it by more than `local_px` (non-rigid
+    parts), and only for points within `edge_px` of the edge: a point that has left the
+    object samples background flow and would be left behind.
     """
     n = normals(pts)
     offs = np.asarray(settings.normal_samples)
@@ -111,15 +159,14 @@ def predict(
     m_all = np.median(np.concatenate([f_in, f_out], axis=1), axis=1)
     disagree = np.linalg.norm(m_in - m_out, axis=1) > settings.disagree_px
     local = pts + np.where(disagree[:, None], m_in, m_all)
-    aff = affine_motion(flow, soft, settings.affine_depth_px) if soft is not None else None
-    if aff is None:
+    aff = None if sd is None else affine_motion(flow, sd, settings.affine_depth_px)
+    if sd is None or aff is None:
         return local
     rigid = pts + np.c_[pts, np.ones(len(pts))] @ aff.T
     dev = local - rigid
     lo, hi = settings.local_px
     w = np.clip((np.linalg.norm(dev, axis=1) - lo) / (hi - lo), 0.0, 1.0)
-    if sd is not None:
-        w = np.where(np.abs(sample(sd, pts)) <= settings.edge_px, w, 0.0)
+    w = np.where(np.abs(sd.at(pts)) <= settings.edge_px, w, 0.0)
     return rigid + w[:, None] * dev
 
 
@@ -127,7 +174,7 @@ def solve(
     pred: np.ndarray,
     cur: np.ndarray,
     prev: np.ndarray | None,
-    sd: np.ndarray,
+    sd: DistanceField,
     rest: np.ndarray,
     settings: TrackSettings,
 ) -> np.ndarray:
@@ -139,14 +186,13 @@ def solve(
     """
     n = len(pred)
     wc, wf, ws, wa = (np.sqrt(w) for w in (settings.w_c, settings.w_f, settings.w_s, settings.w_a))
-    gy, gx = np.gradient(sd)
     accel = prev is not None
     rows = n * (4 + (2 if accel else 0))
     eye = np.eye(2 * n)
 
     def residuals(x: np.ndarray) -> np.ndarray:
         p = x.reshape(n, 2)
-        r = [wc * sample(sd, p), wf * (p - pred).ravel()]
+        r = [wc * sd.at(p), wf * (p - pred).ravel()]
         r.append(ws * (np.linalg.norm(np.roll(p, -1, axis=0) - p, axis=1) - rest))
         if accel:
             r.append(wa * (p - 2 * cur + prev).ravel())
@@ -156,8 +202,9 @@ def solve(
         p = x.reshape(n, 2)
         j = np.zeros((rows, 2 * n))
         idx = np.arange(n)
-        j[idx, 2 * idx] = wc * sample(gx, p)
-        j[idx, 2 * idx + 1] = wc * sample(gy, p)
+        g = sd.grad(p)
+        j[idx, 2 * idx] = wc * g[:, 0]
+        j[idx, 2 * idx + 1] = wc * g[:, 1]
         j[n : 3 * n] = wf * eye
         d = np.roll(p, -1, axis=0) - p
         u = d / (np.linalg.norm(d, axis=1, keepdims=True) + 1e-12)
@@ -178,7 +225,7 @@ def solve(
 def normal_snap(
     solved: np.ndarray,
     pred: np.ndarray,
-    sd: np.ndarray | None = None,
+    sd: DistanceField | None = None,
     corners: np.ndarray | None = None,
 ) -> np.ndarray:
     """Stage 4 step 4: keep only the normal component of the correction.
@@ -190,8 +237,7 @@ def normal_snap(
     """
     n = normals(pred)
     if sd is not None and corners is not None and corners.any():
-        gy, gx = np.gradient(sd)
-        g = np.stack([sample(gx, pred), sample(gy, pred)], axis=1)
+        g = sd.grad(pred)
         mag = np.linalg.norm(g, axis=1, keepdims=True)
         use = corners[:, None] & (mag > 0.5)
         n = np.where(use, g / np.maximum(mag, 1e-12), n)
@@ -328,11 +374,6 @@ def _solve_lengths(
     return a, b
 
 
-def _iou(a: np.ndarray, b: np.ndarray) -> float:
-    union = (a | b).sum()
-    return float((a & b).sum() / union) if union else 1.0
-
-
 def track(
     key_shape: np.ndarray,
     key: int,
@@ -356,7 +397,7 @@ def track(
     key_pts = key_shape[:, :2]
     rest0 = np.linalg.norm(np.roll(key_pts, -1, axis=0) - key_pts, axis=1)
     perim0 = rest0.sum()
-    sds: dict[int, np.ndarray] = {}
+    sds: dict[int, DistanceField] = {}
     for direction in (1, -1):
         prev: np.ndarray | None = None
         cur = key_pts
@@ -368,7 +409,7 @@ def track(
             for f in (t, nxt):
                 if f not in sds:
                     sds[f] = signed_distance(masks[f])
-            pred = predict(cur, flows(t, nxt), st, masks[t], sds[t])
+            pred = predict(cur, flows(t, nxt), st, sds[t])
             sd = sds[nxt]
             pp = np.roll(pred, -1, axis=0) - pred
             rest = rest0 * (np.linalg.norm(pp, axis=1).sum() / perim0)
@@ -382,13 +423,12 @@ def track(
             preds[nxt] = pred
             prev, cur, t = cur, pts, nxt
     # Drift guard (stage 4 step 6).
-    h, w = masks[0].shape
     dist = np.zeros(t_count)
     iou = np.ones(t_count)
     for t in range(t_count):
         sd = sds[t] if t in sds else signed_distance(masks[t])
-        dist[t] = float(np.mean(np.abs(sample(sd, shapes[t, :, :2]))))
-        iou[t] = _iou(rasterize(shapes[t], h, w) >= 0.5, masks[t] >= 0.5)
+        dist[t] = float(np.mean(np.abs(sd.at(shapes[t, :, :2]))))
+        iou[t] = coverage_iou(shapes[t], masks[t])
     flagged = set(np.flatnonzero(iou < st.min_iou).tolist())
     run = 0
     for t in range(t_count):
