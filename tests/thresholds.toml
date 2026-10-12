@@ -1,0 +1,14 @@
+# Spline stability gates (PRD 14). Provisional "M0" values: max over shapes {star, car, blob}
+# x seeds {0, 1, 2} from tools/spline_bench.py on 2026-10-12 (480x320, 40 frames, DIS medium,
+# 1 to 2 px SAM-like boundary jitter in the noise cases), plus ~15% margin. Re-measure on real
+# shots in Phase B. Only ever tightened; loosening needs a written reason in CHANGELOG.md.
+
+[slide]
+static_slide_p95 = 0.75        # px vs GT material points (max 0.63)
+static_noise_slide_p95 = 5.0   # px (max 4.25 star, median 1.35)
+rotate_slide_p95 = 4.0         # px, 1 deg/frame for 40 frames (max 3.45, median 2.50)
+rotate_noise_slide_p95 = 5.5   # px (max 4.69, median 3.36)
+
+[fit]
+iou_mean = 0.95                # PRD 9 gate
+iou_min = 0.90                 # PRD 9 gate

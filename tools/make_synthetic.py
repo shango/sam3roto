@@ -47,6 +47,7 @@ class Shot:
     noisy_masks: np.ndarray  # (T, H, W) bool, SAM-like masks (== masks if sam_noise off)
     points: np.ndarray  # (T, N, 2) float32 material points, plate px, y down
     visible: np.ndarray  # (T, N) bool, point inside frame and not occluded
+    outline: np.ndarray  # (T, 720, 2) float32 dense GT outline; index = material parameter
 
     @property
     def frame_numbers(self) -> list[int]:
@@ -211,6 +212,7 @@ def make_shot(spec: ShotSpec) -> Shot:
     coverage = np.empty((n_t, h, w), np.float32)
     noisy = np.empty((n_t, h, w), bool)
     points = np.empty((n_t, spec.material_points, 2), np.float32)
+    outlines = np.empty((n_t, len(local), 2), np.float32)
     visible = np.empty((n_t, spec.material_points), bool)
 
     for t in range(n_t):
@@ -232,12 +234,13 @@ def make_shot(spec: ShotSpec) -> Shot:
         noisy[t] = _noisy_mask(spec, outline, occ, rng) if spec.sam_noise else alpha >= 0.5
         pts = outline[mat_idx]
         points[t] = pts
+        outlines[t] = outline
         px = np.clip(np.round(pts).astype(int), [0, 0], [w - 1, h - 1])
         in_frame = (pts[:, 0] >= 0) & (pts[:, 0] < w) & (pts[:, 1] >= 0) & (pts[:, 1] < h)
         unoccluded = occ[px[:, 1], px[:, 0]] < 0.5 if occ is not None else True
         visible[t] = in_frame & unoccluded
 
-    return Shot(spec, plates, coverage, coverage >= 0.5, noisy, points, visible)
+    return Shot(spec, plates, coverage, coverage >= 0.5, noisy, points, visible, outlines)
 
 
 def write_shot(shot: Shot, out_dir: Path) -> Path:
@@ -254,6 +257,7 @@ def write_shot(shot: Shot, out_dir: Path) -> Path:
         masks=shot.masks,
         noisy_masks=shot.noisy_masks,
         points=shot.points,
+        outline=shot.outline,
         visible=shot.visible,
     )
     (out_dir / "spec.json").write_text(json.dumps(asdict(shot.spec), indent=2), encoding="utf-8")
