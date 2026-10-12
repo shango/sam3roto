@@ -9,6 +9,7 @@ Fitting Digitized Curves", Graphics Gems, 1990), splitting until the max error i
 from dataclasses import dataclass
 
 import numpy as np
+from scipy import ndimage
 from skimage.measure import find_contours
 
 from sam3roto.splines.bezier import cubic, signed_area
@@ -17,6 +18,7 @@ SAMPLE_PX = 1.0  # contour resampling step
 TANGENT_PX = 3.0  # neighbourhood for tangent estimates
 CORNER_WINDOW_PX = 4.0
 CORNER_SPACING_PX = 8.0
+SMOOTH_SIGMA_PX = 1.5  # contour smoothing between corners, removes 1-2 px mask jitter
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,24 @@ def _corners(c: np.ndarray, settings: FitSettings) -> list[int]:
         if all(min(abs(i - j), n - abs(i - j)) >= spacing for j in picked):
             picked.append(int(i))
     return sorted(picked)
+
+
+def smooth_between_corners(c: np.ndarray, corners: list[int], sigma: float) -> np.ndarray:
+    """Gaussian-smooth each run between corners (corners stay put; closed if none)."""
+    if sigma <= 0:
+        return c
+    n = len(c)
+    if not corners:
+        return ndimage.gaussian_filter1d(c, sigma / SAMPLE_PX, axis=0, mode="wrap")
+    out = c.copy()
+    for k, a in enumerate(corners):
+        b = corners[(k + 1) % len(corners)]
+        idx = np.arange(a, a + ((b - a) % n or n) + 1) % n
+        run = c[idx]
+        if len(run) > 4:
+            sm = ndimage.gaussian_filter1d(run, sigma / SAMPLE_PX, axis=0, mode="nearest")
+            out[idx[1:-1]] = sm[1:-1]
+    return out
 
 
 def _unit(v: np.ndarray) -> np.ndarray:
@@ -160,6 +180,7 @@ def fit_shape(
     n = len(contour)
     target_max = exact_points or settings.max_points
     corner_idx = _corners(contour, settings)
+    contour = smooth_between_corners(contour, corner_idx, SMOOTH_SIGMA_PX)
     if len(corner_idx) > target_max:
         corner_idx = sorted(corner_idx[:: max(1, len(corner_idx) // target_max)][:target_max])
     corners = set(corner_idx)

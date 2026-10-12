@@ -29,6 +29,7 @@ class TrackSettings:
     disagree_px: float = 0.5  # inside/outside flow disagreement that favours inside
     affine_depth_px: float = 8.0  # interior region used for the shape's affine motion
     local_px: tuple[float, float] = (0.5, 2.0)  # local deviation blended in over this range
+    edge_px: float = 2.0  # local flow trusted only this close to the mask edge
     refit_px: float = 2.5  # drift guard: mean contour distance
     refit_frames: int = 3
     min_iou: float = 0.92
@@ -83,14 +84,20 @@ def affine_motion(flow: np.ndarray, soft: np.ndarray, depth: float) -> np.ndarra
 
 
 def predict(
-    pts: np.ndarray, flow: np.ndarray, settings: TrackSettings, soft: np.ndarray | None = None
+    pts: np.ndarray,
+    flow: np.ndarray,
+    settings: TrackSettings,
+    soft: np.ndarray | None = None,
+    sd: np.ndarray | None = None,
 ) -> np.ndarray:
     """Stage 4 step 2: flow prediction for each control point.
 
     Local flow is the median on short normal segments inside and outside the curve (inside
     only when they disagree). Flow near a motion boundary is blurred, so when `soft` (the
     current mask) is given, the shape's affine motion from deep-interior flow is used and the
-    local flow only where it deviates from it by more than `local_px` (non-rigid parts).
+    local flow only where it deviates from it by more than `local_px` (non-rigid parts), and
+    only for points within `edge_px` of the edge (`sd`): a point that has left the object
+    samples background flow and would be left behind.
     """
     n = normals(pts)
     offs = np.asarray(settings.normal_samples)
@@ -111,6 +118,8 @@ def predict(
     dev = local - rigid
     lo, hi = settings.local_px
     w = np.clip((np.linalg.norm(dev, axis=1) - lo) / (hi - lo), 0.0, 1.0)
+    if sd is not None:
+        w = np.where(np.abs(sample(sd, pts)) <= settings.edge_px, w, 0.0)
     return rigid + w[:, None] * dev
 
 
@@ -166,9 +175,26 @@ def solve(
     return fit.x.reshape(n, 2)
 
 
-def normal_snap(solved: np.ndarray, pred: np.ndarray) -> np.ndarray:
-    """Stage 4 step 4: keep only the normal component of the correction."""
+def normal_snap(
+    solved: np.ndarray,
+    pred: np.ndarray,
+    sd: np.ndarray | None = None,
+    corners: np.ndarray | None = None,
+) -> np.ndarray:
+    """Stage 4 step 4: keep only the normal component of the correction.
+
+    The normal is the curve normal from neighbour points, except at `corners` where that is
+    ill-defined (a sharp tip) and can discard the pull back to the edge; there the mask's
+    distance-field gradient (the true edge normal) is used. Smooth points keep the curve
+    normal because on jittery masks the gradient is noisy.
+    """
     n = normals(pred)
+    if sd is not None and corners is not None and corners.any():
+        gy, gx = np.gradient(sd)
+        g = np.stack([sample(gx, pred), sample(gy, pred)], axis=1)
+        mag = np.linalg.norm(g, axis=1, keepdims=True)
+        use = corners[:, None] & (mag > 0.5)
+        n = np.where(use, g / np.maximum(mag, 1e-12), n)
     along = np.einsum("ij,ij->i", solved - pred, n)
     return pred + along[:, None] * n
 
@@ -339,14 +365,15 @@ def track(
             if cancelled and cancelled():
                 raise InterruptedError
             nxt = t + direction
-            pred = predict(cur, flows(t, nxt), st, masks[t])
-            if nxt not in sds:
-                sds[nxt] = signed_distance(masks[nxt])
+            for f in (t, nxt):
+                if f not in sds:
+                    sds[f] = signed_distance(masks[f])
+            pred = predict(cur, flows(t, nxt), st, masks[t], sds[t])
             sd = sds[nxt]
             pp = np.roll(pred, -1, axis=0) - pred
             rest = rest0 * (np.linalg.norm(pp, axis=1).sum() / perim0)
             solved = solve(pred, cur, prev, sd, rest, st)
-            pts = normal_snap(solved, pred)
+            pts = normal_snap(solved, pred, sd, ~hm.smooth)
             try:
                 contour = contour_from_mask(masks[nxt])
             except ValueError:

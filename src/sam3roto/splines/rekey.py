@@ -18,6 +18,7 @@ from sam3roto.splines.track import HandleModel, TrackSettings, track
 
 BLEND = 5
 CORNER_SNAP_PX = 6.0
+FALLBACK_TOL = 4.0  # x fit_tol; beyond this the outline really changed, refit fully
 
 
 def reverse(shape: np.ndarray) -> np.ndarray:
@@ -65,7 +66,7 @@ def refit(tracked: np.ndarray, soft: np.ndarray, hm: HandleModel, fit: FitSettin
     contour, and handles are refitted against it. Schneider's own anchor placement would
     move points up to tens of pixels along the outline (they go where the error is worst),
     which shows up as sliding. Falls back to a full refit aligned by cyclic shift and
-    direction when the identity-preserving fit misses the contour by more than 2x fit_tol.
+    direction when the identity-preserving fit misses the contour by more than 4x fit_tol.
     """
     contour = contour_from_mask(soft)
     pts = tracked[:, :2]
@@ -79,7 +80,7 @@ def refit(tracked: np.ndarray, soft: np.ndarray, hm: HandleModel, fit: FitSettin
                 continue
         new[i] = contour[np.argmin(np.linalg.norm(contour - p, axis=1))]
     shape = hm.handles(new, contour)
-    if max_contour_error(shape, contour) <= 2 * fit.fit_tol:
+    if max_contour_error(shape, contour) <= FALLBACK_TOL * fit.fit_tol:
         return shape
     return align(fit_shape(contour, fit, exact_points=len(tracked)), tracked)
 
