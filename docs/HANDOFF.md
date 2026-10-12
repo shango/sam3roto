@@ -1,0 +1,71 @@
+# Handoff: SAM 3 Roto build
+
+Last updated: 2026-10-12, end of session 1. Read this first, then `docs/BUILD_PLAN.md` (status table + handoff log), then the PRD sections for the work you pick up.
+
+## Where things are
+
+| Item | Value |
+| --- | --- |
+| Repo | `/home/sgold/dev/repos/pproto` (local folder name), remote `github.com/shango/sam3roto` (private) |
+| Branches | `main` has M0 + M1 CPU subsets merged. `m5-splines` is active, pushed, **not merged** |
+| CI | GitHub Actions on `windows-latest`: ruff, pyright, pytest. Green on `main` |
+| Tests | 162 passed + 2 strict xfails (known gaps), about 2.5 min locally |
+| Machine now | Linux/WSL2, no GPU (Phase A). Windows GPU box later (Phase B) |
+| Test plate | `plates/ELOT0191_pl01_raw_4K_v01/` (git-ignored): UHD 3840x2160, half, DWAA, frames 1001-1240, linear sRGB (confirmed by user), person in a car. Project at `plates/ELOT0191.s3r` |
+
+## Done
+
+- **A1 scaffold:** pyproject (uv, Python 3.12), CI, CLAUDE.md (user content + build notes), import-rules test, CHANGELOG.
+- **A2 color transform** (`io/model_input.py`): reference implementation + exact half-float LUT fast path. Model frames for the real plate: 13 s for 240 frames at 4K.
+- **A3 synthetic generator** (`tools/make_synthetic.py`): 3 shapes, 7 motions, GT masks, GT material points, dense GT outline, SAM-like noise.
+- **A4/A5 core + store:** project.json model, prompts.jsonl, masks.sqlite (WAL, versioned, job undo).
+- **A6 EXR I/O + sequences** (OIIO), multi-part RGB source selection.
+- **A7 engine:** JSON-RPC over `multiprocessing.connection` (AF_PIPE on Windows, AF_UNIX on Linux), `SamAdapter` protocol, `FakeSamAdapter`, anchors, in/out, cancel, chunking with overlap, OOM retry, `sam3roto-cli`. NFR-08 kill test passes on Linux and Windows CI.
+- **A9 splines, mostly done** (`src/sam3roto/splines/`, branch `m5-splines`):
+  - `cleanup.py`: stage 1
+  - `contours.py`: stage 2, contour tracks
+  - `fit.py`: stage 3, Schneider fit + corners
+  - `flow.py`, `track.py`: stage 4
+  - `rekey.py`: stage 5
+  - `smooth.py`: stage 6, savgol + RDP
+  - `metrics.py`, `pipeline.py` (`solve_object`), `storage.py` (`splines/<obj>.json`)
+  - Bench: `uv run python tools/spline_bench.py`. Gates: `tests/thresholds.toml` (provisional, from a 3-shape x 3-seed sweep).
+
+## Decisions needing the user's sign-off
+
+- `docs/decisions/0001-engine-shutdown.md`: added `engine.shutdown` RPC (not in PRD 7).
+- `docs/decisions/0002-spline-flow-prediction.md`: several deviations from PRD 9 stage 4, all measured (for example rotate slide dropped from 17 px to about 2.5 px). Includes known gaps.
+- Not yet asked: adding `zstandard` (BSD) to compress mask logits (PRD 8). Logits are currently not stored; the fake adapter has none.
+
+## Known gaps and open issues
+
+- **Spline known gaps** (strict xfail tests in `tests/unit/test_spline_stability.py`):
+  - thin sharp tips plus 2 px jitter plus non-rigid motion
+  - occluder-cut edges; the drift guard flags these as "needs key", which is tested
+- **Drift:** chained-flow drift is about 2.5-3.5 px p95 over 40 frames of rotation. Next lever: key-frame-anchored flow refinement, then CoTracker3 (PRD 15 budgets +20%).
+- **2K performance not measured.** About 20 fps at 480x320. At plate resolution the per-frame distance transform will dominate, so crop the EDT and affine region to the shape's bounding box. NFR-05 target is 10 fps per 32-point shape.
+- **Overscan:** `read_rgb` returns the data window, and model frames assume data window = display window. Open decision for M4 (PRD 16).
+- **Warnings:** `pycocotools` warns under numpy 2 (DeprecationWarning in `mask.decode`). Harmless now; left visible on purpose.
+- **BLAS threading:** OpenBLAS is pinned to 1 thread in `sam3roto/__init__.py` and `tests/conftest.py`; small solves were 4x slower when multithreaded. Anything importing numpy before `sam3roto` must set `OPENBLAS_NUM_THREADS=1` itself, as `tools/spline_bench.py` does.
+
+## Next steps (suggested order)
+
+1. **Finish A9:**
+   - run `solve_object` on real masks from the plate. This needs masks; with no GPU, use `FakeSamAdapter` flood fill or hand-made masks.
+   - 2K performance work (bbox crop), then a perf test for NFR-05
+   - merge `m5-splines` into `main` once the user signs off decision 0002
+2. **A8 export:** Cryptomatte writer (MurmurHash3 port, uint32_to_float32, manifest, FLOAT/ZIP, rank pairs, holdouts, layer order) + pure-Python decoder test; per-object alpha; `export_manifest.json`. Use `io/exr.write_exr`, which handles per-channel formats. Note: OpenEXR stores channels sorted by name.
+3. **A10:** `.rbj` writer + `schemas/rbj_v1.schema.json` (adding `jsonschema` needs user approval), Nuke and Silhouette importers (untestable on Linux, test in B6).
+4. **A11:** PySide6 UI shell against the fake engine (offscreen Qt tests).
+5. **A12:** installer drafts.
+6. **Phase B on Windows:**
+   - `uv sync --extra engine` (verify triton-windows 3.6 pairs with torch 2.10)
+   - the user requests gated access to `facebook/sam3.1` on Hugging Face now; download on the Windows box
+   - M0 spike + `docs/sam3_api_notes.md`, real `Sam31Adapter` (currently a stub raising NotImplementedError), GPU tests, then freeze thresholds on real shots
+
+## Working conventions learned this session
+
+- Run checks with exit codes enforced: `set -o pipefail; uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pyright --pythonplatform Windows && uv run pytest`. Piping pyright into `tail` once hid an error.
+- Do not use `# fmt: skip` inside expressions (ruff RUF028).
+- Measure with `tools/spline_bench.py` across shapes and seeds before changing tracker defaults; a single-case result misled thresholds once.
+- No em dashes anywhere. Commit trailer: `Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>`.

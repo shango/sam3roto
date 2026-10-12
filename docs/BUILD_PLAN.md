@@ -25,7 +25,7 @@ Rule: no code path on Linux may import `torch` or `sam3`. The engine runs on Lin
 | A6 | EXR read/write via OIIO, sequence pattern detection, gaps (FR-PRJ-01/02/03) | 5, 6 | done (model-frame JPEG writer moves to A7) |
 | A7 | `rpc` schemas (pydantic) + transport over `multiprocessing.connection`; engine process with `FakeSamAdapter`; anchors, in/out, cancel, chunking logic; CLI client | 7 | done (real adapter in B3) |
 | A8 | `export`: Cryptomatte writer (MurmurHash3 port, float conversion, manifest), decoder test, alpha writer, manifest sidecar | 10.1, 10.2 | todo |
-| A9 | `splines` M5 pipeline on synthetic shots: cleanup, contours, key fit, flow, solver, normal snap, re-key, smoothing, RDP, metrics; stability tests; provisional thresholds | 9, 14 | todo |
+| A9 | `splines` M5 pipeline on synthetic shots: cleanup, contours, key fit, flow, solver, normal snap, re-key, smoothing, RDP, metrics; stability tests; provisional thresholds | 9, 14 | mostly done on `m5-splines` (see HANDOFF.md) |
 | A10 | `.rbj` writer + JSON schema + validation; Nuke and Silhouette importer code (untested in host) | 10.3-10.5 | todo |
 | A11 | PySide6 UI shell against the fake engine (offscreen Qt tests) | 11 | todo |
 | A12 | `tools/build_installer.ps1`, `installer/sam3roto.iss`, `weights.iss` drafts | 13 | todo |
@@ -49,8 +49,11 @@ Per PRD 17.2: one branch per milestone, `m<N>-<topic>`, merged to `main` when it
 
 ## Handoff log
 
+Full session handoff: `docs/HANDOFF.md`.
+
 Newest first. One line per chunk.
 
+- 2026-10-12 (end of session 1): A9 stages 1-6 + pipeline + storage + stability tests done on `m5-splines` (pushed, not merged; needs decision 0002 sign-off). 162 tests pass, 2 strict xfails = known gaps. Next: real-mask run, 2K perf, then A8 export.
 - 2026-10-12: A9 in progress on `m5-splines`: stage 1 cleanup, stage 3 fit, stage 4 tracker + metrics + `tools/spline_bench.py` done. Car 40f: p95 GT slide static 0.37, rotate 2.47, translate 1.87 px; fit IoU 0.96-0.98 all motions except occlusion/enter (need stage 2). ~18 fps at 480x320. Decision 0002 (flow prediction) needs sign-off. Todo: stage 2 contour tracks, stage 5 re-key, stage 6 smoothing + RDP, stability tests + thresholds.toml, orchestrator + splines/<obj>.json, 2K perf (crop EDT to bbox).
 - 2026-10-12: First real plate (plates/ELOT0191_pl01_raw_4K_v01, UHD half DWAA, 1001-1240, linear sRGB confirmed; person in car). Model frames 2048x1152 look correct, gain 0.904. Model-frame build 18x faster via LUT.
 - 2026-10-12: A4, A5, A7 done on `m1-engine-store`: engine + CLI run end to end with FakeSamAdapter; crash-safety (NFR-08) passes on Linux. Remaining M1 exit for B: CLI on a real shot with Sam31Adapter. Next: A9 splines (largest risk), then A8, A10.
