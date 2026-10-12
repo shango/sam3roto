@@ -12,8 +12,8 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from multiprocessing.connection import Client, Connection, Listener
-from typing import Any
+from multiprocessing.connection import Client, Listener
+from typing import Any, Protocol
 
 
 def new_address() -> tuple[str, str]:
@@ -28,10 +28,18 @@ def new_authkey() -> str:
     return os.urandom(16).hex()
 
 
+class _Conn(Protocol):
+    """What we use of `Connection` (Unix) and `PipeConnection` (Windows)."""
+
+    def send_bytes(self, buf: bytes) -> None: ...
+    def recv_bytes(self) -> bytes: ...
+    def close(self) -> None: ...
+
+
 class Channel:
     """JSON messages over a Connection. `send` is thread-safe."""
 
-    def __init__(self, conn: Connection) -> None:
+    def __init__(self, conn: _Conn) -> None:
         self.conn = conn
         self._lock = threading.Lock()
 

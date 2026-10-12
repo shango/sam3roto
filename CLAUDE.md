@@ -90,7 +90,7 @@ pyproject.toml  uv.lock  CHANGELOG.md
 ## Commands
 
 - `uv sync` (CPU parts) or `uv sync --extra engine` (Windows + NVIDIA)
-- Before each commit: `uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pytest`
+- Before each commit: `uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pyright --pythonplatform Windows && uv run pytest`
 - `uv run pytest -m gpu` (also `nuke`, `silhouette`, `slow`) on the GPU box
 - `uv run python tools/make_synthetic.py OUT --shape car --motion rotate --sam-noise`
 - `uv run sam3roto-cli new PLATE.####.exr SHOT.s3r`, then `uv run sam3roto-cli segment SHOT.s3r --click F X Y --propagate both [--adapter fake --fake-gt gt.npz]`

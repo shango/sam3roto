@@ -2,9 +2,6 @@
 
 import itertools
 import json
-import os
-import signal
-import sys
 import threading
 import time
 from pathlib import Path
@@ -353,7 +350,6 @@ def test_engine_busy_and_status(shot_dir: Path, project: Path) -> None:
         eng.stop()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="SIGKILL; Windows uses TerminateProcess")
 def test_kill_engine_mid_propagation_keeps_masks(shot_dir: Path, project: Path) -> None:
     """NFR-08: kill the engine at any moment; reopen loses at most the in-flight frame."""
     from sam3roto.rpc.client import spawn_engine
@@ -371,7 +367,7 @@ def test_kill_engine_mid_propagation_keeps_masks(shot_dir: Path, project: Path) 
     eng.client.call("propagate", {"start": 1001, "direction": "fwd"})
     while len(seen) < 8:
         time.sleep(0.01)
-    os.kill(eng.proc.pid, signal.SIGKILL)
+    eng.proc.kill()  # SIGKILL on Unix, TerminateProcess on Windows
     eng.proc.wait()
     store = MaskStore(project / "masks.sqlite")
     frames = store.frames("obj_0001")
