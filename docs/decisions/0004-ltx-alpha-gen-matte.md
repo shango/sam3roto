@@ -23,10 +23,11 @@ Gating (`ltx_matte * dilate(sam_mask)`) is what makes Alpha Gen usable per objec
 
 ## Hardware
 
-Artist workstations have 32 GB of VRAM (project owner, 2026-10-12). This closes PRD 16 "Lowest GPU and VRAM on artist workstations" and matches LTX-2.5's documented local minimum (NVIDIA, 32 GB+, CUDA 12.7+, Python 3.12). Runtime stays fully offline; no hard constraint changes.
+Artist workstations are RTX 5090, 32 GB of VRAM (project owner, 2026-10-12). This closes PRD 16 "Lowest GPU and VRAM on artist workstations" and matches LTX-2.5's documented local minimum (NVIDIA, 32 GB+, CUDA 12.7+, Python 3.12). Runtime stays fully offline; no hard constraint changes.
 
 - SAM 3.1 and LTX do not stay resident together. The engine unloads one before loading the other.
-- Transformer precision: INT8 (about 21.5 GB) resident is the default. FP8 or NVFP4 only if the GPU architecture supports them natively (to confirm per GPU model).
+- Transformer precision: the 5090 (Blackwell) runs FP8 and NVFP4 natively, and the cu128 PyTorch pin already covers RTX 50-series. Two candidates, both official distilled checkpoints (Alpha Gen requires distilled): INT8 (about 21.5 GB) as the quality baseline, and NVFP4 (about 18.7 GB) for speed and about 3 GB more headroom for larger crops. The spike picks one by comparing matte edges.
+- The A4000 build box (16 GB) cannot run the spike. It needs a 5090.
 - Alpha Gen always uses an empty prompt, so the empty-prompt conditioning is computed once and cached. The 12B Gemma text encoder is never loaded at runtime or shipped. **Verify in the spike** that the cached tensor gives identical output.
 - The model card says full-HD 145-frame clips need H100-class GPUs. Expect crops of about 1280x704 or less at 121 frames on 32 GB; the existing OOM pattern (halve, retry once) applies to crop size and chunk length.
 
