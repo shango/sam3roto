@@ -48,9 +48,6 @@ sam3 = { git = "https://github.com/facebookresearch/sam3", rev = "0570b3a5be9c4e
 # sam3 declares numpy<2, but its code runs on numpy 2 (np.bool exists again in
 # 2.x). Our stack (opencv 5, OIIO 3) needs numpy 2. Verified in the B2 spike.
 override-dependencies = ["numpy>=2.0"]
-# sam3.model_builder imports pkg_resources, which newer setuptools (torch pulls
-# it in) no longer ships.
-constraint-dependencies = ["setuptools<81"]
 
 [[tool.uv.index]]
 name = "pytorch-cu128"

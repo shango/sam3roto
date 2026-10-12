@@ -16,6 +16,7 @@ Exact upstream calls behind `SamAdapter` (PRD 7). Every sam3 call in `sam3roto.e
 ### Dependency notes
 
 - sam3 declares `numpy>=1.26,<2`. We override to `numpy>=2.0` (`[tool.uv] override-dependencies`). The only numpy-1-looking API in the source is `np.bool`, which numpy 2 has again. To confirm in the spike.
+- `sam3.model_builder` does `import pkg_resources` at module level (only `resource_filename`, for the BPE vocab). setuptools 81+ removed `pkg_resources`, so `sam3roto.engine.sam3_compat` registers a stand-in backed by `importlib.resources` when the real one is missing. **Import sam3 only via `sam3_compat.load_model_builder()`**; any `import sam3...` pulls in `model_builder`, so the shim must already be in place. Tests: `tests/unit/test_sam3_compat.py`, `tests/gpu/test_sam3_import.py`.
 - sam3 pulls `timm`, `ftfy`, `regex`, `iopath`, `tqdm`, `typing_extensions`, `huggingface_hub`. Licenses are recorded in `docs/decisions/dependencies.md`.
 
 ## Offline loading (hard constraint)

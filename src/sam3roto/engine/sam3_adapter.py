@@ -1,6 +1,7 @@
 """SAM 3.1 adapter (Windows + CUDA). Implemented in Phase B3 after the M0 spike.
 
-Must follow `docs/sam3_api_notes.md`. Only this module imports torch and sam3.
+Must follow `docs/sam3_api_notes.md`. Only this module imports torch and sam3, and it
+imports sam3 through `sam3roto.engine.sam3_compat.load_model_builder` (import shims).
 """
 
 from collections.abc import Iterator
