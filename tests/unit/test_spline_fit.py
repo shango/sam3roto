@@ -1,0 +1,69 @@
+"""PRD 9 stage 3: key-frame fit (FR-SPL-01, FR-SPL-06)."""
+
+import numpy as np
+import pytest
+from make_synthetic import ShotSpec, make_shot
+
+from sam3roto.splines.bezier import evaluate, rasterize, signed_area
+from sam3roto.splines.fit import FitSettings, contour_from_mask, fit_shape
+
+
+def _iou(a: np.ndarray, b: np.ndarray) -> float:
+    return float((a & b).sum() / (a | b).sum())
+
+
+def _shot(shape: str):
+    return make_shot(ShotSpec(shape=shape, frames=1, width=320, height=240, radius=80))
+
+
+@pytest.mark.parametrize("shape", ["star", "blob", "car"])
+def test_fit_accuracy_and_orientation(shape: str) -> None:
+    shot = _shot(shape)
+    cov = shot.coverage[0]
+    s = fit_shape(contour_from_mask(cov), FitSettings(max_points=32, fit_tol=1.0))
+    assert 3 <= len(s) <= 32
+    assert signed_area(s[:, :2]) > 0, "clockwise in y-down plate coordinates"
+    raster = rasterize(s, *cov.shape) >= 0.5
+    assert _iou(raster, shot.masks[0]) > 0.98
+    # Every outline sample within ~fit_tol of the curve.
+    curve = evaluate(s, 256)
+    gt = shot.outline[0]
+    d = np.min(np.linalg.norm(gt[:, None, :] - curve[None, :, :], axis=2), axis=1)
+    assert np.percentile(d, 99) < 1.5
+
+
+def test_star_corners_become_anchors() -> None:
+    shot = _shot("star")
+    s = fit_shape(contour_from_mask(shot.coverage[0]), FitSettings())
+    tips = shot.outline[0][::72]  # the 10 polygon vertices of the dense star outline
+    d = np.min(np.linalg.norm(tips[:, None, :] - s[None, :, :2], axis=2), axis=1)
+    assert d.max() < 2.0
+    # Corners are cusps: in/out handles are not collinear at a star tip.
+    i = int(np.argmin(np.linalg.norm(s[:, :2] - tips[0], axis=1)))
+    vin, vout = s[i, 0:2] - s[i, 2:4], s[i, 4:6] - s[i, 0:2]
+    cos = vin @ vout / (np.linalg.norm(vin) * np.linalg.norm(vout))
+    assert cos < 0.9
+
+
+def test_max_points_respected() -> None:
+    shot = _shot("blob")
+    s = fit_shape(contour_from_mask(shot.coverage[0]), FitSettings(max_points=6, fit_tol=0.01))
+    assert len(s) == 6
+
+
+def test_exact_point_count() -> None:
+    """Stage 5 refits ask for the tracked shape's point count."""
+    shot = _shot("blob")
+    c = contour_from_mask(shot.coverage[0])
+    assert len(fit_shape(c, FitSettings(fit_tol=5.0), exact_points=13)) == 13
+    assert len(fit_shape(c, FitSettings(fit_tol=0.01, max_points=32), exact_points=9)) == 9
+
+
+def test_contour_is_largest_and_subpixel() -> None:
+    m = np.zeros((100, 100), np.float32)
+    m[20:60, 30:80] = 1.0
+    m[80:83, 5:8] = 1.0  # small speck, ignored
+    c = contour_from_mask(m)
+    assert c[:, 0].min() == pytest.approx(29.5, abs=0.01)
+    assert c[:, 1].max() == pytest.approx(59.5, abs=0.01)
+    assert signed_area(c) > 0
