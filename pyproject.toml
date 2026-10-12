@@ -74,3 +74,4 @@ include = ["src", "tests", "tools"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
 reportMissingModuleSource = false
+extraPaths = ["tools"]

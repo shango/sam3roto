@@ -1,0 +1,117 @@
+"""FR-COL-01: model-input color transform matches reference values to 1/255."""
+
+import numpy as np
+import pytest
+
+from sam3roto.io.model_input import (
+    GAIN_MAX,
+    GAIN_MIN,
+    ColorParams,
+    compute_gain,
+    model_scale,
+    rolloff,
+    sample_frame_indices,
+    sanitize,
+    srgb_encode,
+    to_model_uint8,
+    transform_hash,
+)
+
+
+def test_sanitize_nonfinite_and_negative() -> None:
+    x = np.array([np.nan, np.inf, -np.inf, -0.5, 0.25], dtype=np.float32)
+    assert sanitize(x).tolist() == [0.0, 0.0, 0.0, 0.0, 0.25]
+
+
+def test_sanitize_does_not_modify_input() -> None:
+    x = np.array([-1.0, np.nan], dtype=np.float32)
+    sanitize(x)
+    assert x[0] == -1.0 and np.isnan(x[1])
+
+
+@pytest.mark.parametrize(
+    ("linear", "encoded"),
+    [
+        (0.0, 0.0),
+        (0.0031308, 0.04045),
+        (0.18, 0.4613561),
+        (0.5, 0.7353570),
+        (1.0, 1.0),
+    ],
+)
+def test_srgb_encode_reference(linear: float, encoded: float) -> None:
+    assert float(srgb_encode(np.array(linear))) == pytest.approx(encoded, abs=1e-5)
+
+
+def test_rolloff_identity_below_knee_and_bounded_above() -> None:
+    v = np.linspace(0, 0.8, 50)
+    np.testing.assert_allclose(rolloff(v, 0.8), v)
+    hi = rolloff(np.array([0.81, 1.0, 5.0, 50.0, 1e6]), 0.8)
+    assert np.all(np.diff(hi) >= 0) and np.all(hi < 1.0 + 1e-12) and np.all(hi > 0.8)
+
+
+def test_rolloff_is_c1_at_knee() -> None:
+    k, eps = 0.8, 1e-6
+    slope = (rolloff(np.array(k + eps), k) - rolloff(np.array(k), k)) / eps
+    assert float(slope) == pytest.approx(1.0, abs=1e-4)
+
+
+def test_gain_maps_p99_to_target() -> None:
+    frame = np.full((10, 10, 3), 2.0, dtype=np.float32)
+    assert compute_gain([frame], w=0.9) == pytest.approx(0.45)
+    assert compute_gain([frame], w=0.9, ev=1.0) == pytest.approx(0.9)
+
+
+def test_gain_clamps() -> None:
+    dark = np.full((4, 4, 3), 1e-6, dtype=np.float32)
+    bright = np.full((4, 4, 3), 1e6, dtype=np.float32)
+    black = np.zeros((4, 4, 3), dtype=np.float32)
+    assert compute_gain([dark]) == GAIN_MAX
+    assert compute_gain([bright]) == GAIN_MIN
+    assert compute_gain([black]) == GAIN_MAX
+
+
+def test_gain_uses_rec709_luminance() -> None:
+    # Pure green at 1.0 has Y = 0.7152.
+    frame = np.zeros((4, 4, 3), dtype=np.float32)
+    frame[..., 1] = 1.0
+    assert compute_gain([frame], w=0.9) == pytest.approx(0.9 / 0.7152, rel=1e-5)
+
+
+def test_to_model_uint8_reference_values() -> None:
+    # gain 1, knee 0.8: 0.18 -> 118, 0.5 -> 188, 0 -> 0, huge -> 255, nan -> 0.
+    rgb = np.array([[[0.18, 0.5, 0.0], [1e9, np.nan, -3.0]]], dtype=np.float32)
+    out = to_model_uint8(rgb, gain=1.0, knee=0.8)
+    assert out.dtype == np.uint8
+    assert out.tolist() == [[[118, 188, 0], [255, 0, 0]]]
+
+
+def test_to_model_uint8_rolloff_above_knee() -> None:
+    # v = 1.0, k = 0.8: v' = 0.8 + 0.2 * (1 - e^-1) = 0.926424; sRGB -> 0.966935 -> 246.57 -> 247.
+    out = to_model_uint8(np.full((1, 1, 3), 1.0, dtype=np.float32), gain=1.0, knee=0.8)
+    assert out[0, 0].tolist() == [247, 247, 247]
+
+
+def test_sample_frame_indices() -> None:
+    assert sample_frame_indices(5) == [0, 1, 2, 3, 4]
+    idx = sample_frame_indices(300)
+    assert len(idx) == 24 and idx[0] == 0 and idx[-1] == 299
+
+
+def test_model_scale_never_upscales() -> None:
+    assert model_scale(4096, 2160, 2048) == 0.5
+    assert model_scale(1920, 1080, 2048) == 1.0
+
+
+def test_color_params_ranges() -> None:
+    with pytest.raises(ValueError):
+        ColorParams(knee=0.99)
+    with pytest.raises(ValueError):
+        ColorParams(ev=5)
+
+
+def test_transform_hash_changes_with_params() -> None:
+    a = transform_hash("p.####.exr", 1001, 1100, "R,G,B", ColorParams(), 1.0)
+    b = transform_hash("p.####.exr", 1001, 1100, "R,G,B", ColorParams(ev=1.0), 1.0)
+    assert a != b and len(a) == 40
+    assert a == transform_hash("p.####.exr", 1001, 1100, "R,G,B", ColorParams(), 1.0)
