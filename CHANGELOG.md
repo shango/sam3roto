@@ -1,0 +1,12 @@
+# Changelog
+
+## Unreleased
+
+### Added
+- Repo scaffold, CI on `windows-latest`, import-rules test (PRD 4).
+- `io.model_input` color transform (FR-COL-01), EXR read/write via OIIO, sequence scan with gap handling (FR-PRJ-01/02/03).
+- `tools/make_synthetic.py` v1: textured shapes, 7 motions, GT masks and material points, SAM-like noise, highlights and dark plates.
+- `core`: project model, append-only prompt log, atomic JSON writes, migrations entry point.
+- `store`: versioned `masks.sqlite` (WAL, COCO RLE), job undo, cleanup.
+- Engine process with JSON-RPC transport, `SamAdapter` protocol, `FakeSamAdapter`, chunked propagation with anchors, in/out, cancel and OOM retry; model-frame JPEG cache; `sam3roto-cli`.
+- `engine.shutdown` RPC method (docs/decisions/0001).

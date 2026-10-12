@@ -20,10 +20,10 @@ Rule: no code path on Linux may import `torch` or `sam3`. The engine runs on Lin
 | A1 | Repo scaffold, `pyproject.toml`, `uv` env, ruff, pyright, pytest markers, CI workflow, CLAUDE.md, import-rules test | 4, 14, 17 | done |
 | A2 | `io.model_input` color transform (pure numpy) + tests (FR-COL-01) | 6 | done |
 | A3 | `tools/make_synthetic.py` v1: textured shapes, motions, GT masks, GT material points, SAM-like noise | 14 | done |
-| A4 | `core`: project model, IDs, prompt log, atomic JSON writes, migrations stub | 8 | todo |
-| A5 | `store`: `masks.sqlite` (WAL), RLE encode/decode, versioning, job undo, cleanup | 8 | todo |
+| A4 | `core`: project model, IDs, prompt log, atomic JSON writes, migrations stub | 8 | done |
+| A5 | `store`: `masks.sqlite` (WAL), RLE encode/decode, versioning, job undo, cleanup | 8 | done |
 | A6 | EXR read/write via OIIO, sequence pattern detection, gaps (FR-PRJ-01/02/03) | 5, 6 | done (model-frame JPEG writer moves to A7) |
-| A7 | `rpc` schemas (pydantic) + transport over `multiprocessing.connection`; engine process with `FakeSamAdapter`; anchors, in/out, cancel, chunking logic; CLI client | 7 | todo |
+| A7 | `rpc` schemas (pydantic) + transport over `multiprocessing.connection`; engine process with `FakeSamAdapter`; anchors, in/out, cancel, chunking logic; CLI client | 7 | done (real adapter in B3) |
 | A8 | `export`: Cryptomatte writer (MurmurHash3 port, float conversion, manifest), decoder test, alpha writer, manifest sidecar | 10.1, 10.2 | todo |
 | A9 | `splines` M5 pipeline on synthetic shots: cleanup, contours, key fit, flow, solver, normal snap, re-key, smoothing, RDP, metrics; stability tests; provisional thresholds | 9, 14 | todo |
 | A10 | `.rbj` writer + JSON schema + validation; Nuke and Silhouette importer code (untested in host) | 10.3-10.5 | todo |
@@ -51,5 +51,6 @@ Per PRD 17.2: one branch per milestone, `m<N>-<topic>`, merged to `main` when it
 
 Newest first. One line per chunk.
 
+- 2026-10-12: A4, A5, A7 done on `m1-engine-store`: engine + CLI run end to end with FakeSamAdapter; crash-safety (NFR-08) passes on Linux. Remaining M1 exit for B: CLI on a real shot with Sam31Adapter. Next: A9 splines (largest risk), then A8, A10.
 - 2026-10-12: A1-A3, A6 done on `m0-spike`, merged to main. M0 GPU exit criteria (SAM spike, fps, VRAM, API notes) remain for B2.
 - 2026-10-12: Plan created.

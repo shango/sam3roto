@@ -1,0 +1,382 @@
+"""M1 engine: FR-SEG-01/02/03/04/05/06/07, FR-LAY-01 lock, PRD 7 chunking and OOM, NFR-08."""
+
+import itertools
+import json
+import os
+import signal
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+import pytest
+from make_synthetic import ShotSpec, _pose, make_shot, write_shot
+
+from sam3roto.cli import create_project
+from sam3roto.cli import main as cli_main
+from sam3roto.core.project import Project
+from sam3roto.core.prompts import PromptLog
+from sam3roto.engine.chunking import plan_windows
+from sam3roto.engine.fake import FakeSamAdapter
+from sam3roto.engine.server import Engine
+from sam3roto.rpc import protocol as P
+from sam3roto.rpc.protocol import RpcError
+from sam3roto.store.masks import MaskStore
+
+SPEC = ShotSpec(shape="star", motion="translate", frames=30, width=320, height=200, radius=40)
+FIRST, LAST = SPEC.first, SPEC.first + SPEC.frames - 1
+
+
+# Chunk planning ---------------------------------------------------------------
+
+
+def test_plan_windows_single() -> None:
+    assert plan_windows(1001, 1100, 200) == [(1001, 1100)]
+    assert plan_windows(1100, 1001, 200) == [(1100, 1001)]
+
+
+def test_plan_windows_overlap_fwd_and_bwd() -> None:
+    w = plan_windows(0, 99, 40)
+    assert w == [(0, 39), (30, 69), (60, 99)]
+    assert all(a[1] - b[0] + 1 == 10 for a, b in itertools.pairwise(w))
+    assert plan_windows(99, 0, 40) == [(99, 60), (69, 30), (39, 0)]
+
+
+def test_plan_windows_rejects_tiny_chunks() -> None:
+    with pytest.raises(ValueError):
+        plan_windows(0, 99, 10)
+
+
+# In-process engine -------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def shot_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    d = tmp_path_factory.mktemp("shot")
+    write_shot(make_shot(SPEC), d)
+    return d
+
+
+@pytest.fixture
+def project(shot_dir: Path, tmp_path: Path) -> Path:
+    folder = tmp_path / "sh.s3r"
+    proj = create_project(str(shot_dir / "plate" / "plate.####.exr"), folder)
+    proj.add_object("star")
+    proj.add_object("other")
+    proj.save(folder)
+    return folder
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.msgs: list[dict[str, Any]] = []
+
+    def __call__(self, msg: dict[str, Any]) -> None:
+        self.msgs.append(msg)
+
+    def of(self, method: str) -> list[dict[str, Any]]:
+        return [m["params"] for m in self.msgs if m.get("method") == method]
+
+
+def _engine(shot_dir: Path, chunk_len: int = 200, **kw: Any) -> tuple[Engine, Recorder]:
+    rec = Recorder()
+    return Engine(FakeSamAdapter(shot_dir / "gt.npz", **kw), rec, chunk_len), rec
+
+
+def _center(frame: int) -> tuple[float, float]:
+    cx, cy, _, _ = _pose(SPEC, frame - FIRST)
+    return float(cx), float(cy)
+
+
+def _click(eng: Engine, frame: int, obj: str = "obj_0001") -> dict[str, Any]:
+    PromptLog(eng.folder / "prompts.jsonl").append(frame, obj, "pos_click")  # type: ignore[operator]
+    p = P.PromptPoints(frame=frame, obj=obj, points=[_center(frame)], labels=[1])
+    return eng.prompt_points(p)
+
+
+def _propagate(eng: Engine, **kw: Any) -> dict[str, Any]:
+    replies: list[Any] = []
+    eng.propagate(P.Propagate(**kw), replies.append)
+    return replies[0]
+
+
+def _gt_iou(shot_dir: Path, store: MaskStore, obj: str, frame: int) -> float:
+    rec = store.get(obj, frame)
+    assert rec is not None, frame
+    gt = np.load(shot_dir / "gt.npz")["masks"][frame - FIRST].astype(np.uint8)
+    gt = cv2.resize(gt, rec.mask.shape[::-1], interpolation=cv2.INTER_NEAREST).astype(bool)
+    return float((gt & rec.mask).sum() / (gt | rec.mask).sum())
+
+
+def test_session_open_builds_model_frames(shot_dir: Path, project: Path) -> None:
+    eng, rec = _engine(shot_dir)
+    r = eng.session_open(P.SessionOpen(project=str(project)))
+    assert r["frame_count"] == 30 and r["model_size"] == [320, 200] and r["scale"] == 1.0
+    assert len(list((project / "cache" / "model_frames").glob("*/*.jpg"))) == 30
+    assert rec.of("progress")[-1]["done"] == 30
+
+
+def test_click_then_propagate_both(shot_dir: Path, project: Path) -> None:
+    eng, rec = _engine(shot_dir)
+    eng.session_open(P.SessionOpen(project=str(project)))
+    r = _click(eng, 1010)
+    assert r["version"] == 1
+    assert _propagate(eng, start=1010, direction="both")["job"]
+    assert rec.of("job_done")[-1]["status"] == "ok"
+    assert eng.store is not None
+    assert eng.store.frames("obj_0001") == list(range(FIRST, LAST + 1))
+    assert min(_gt_iou(shot_dir, eng.store, "obj_0001", f) for f in range(FIRST, LAST + 1)) > 0.99
+    # Anchor frame keeps its prompt mask.
+    anchor = eng.store.get("obj_0001", 1010)
+    assert anchor is not None and anchor.source == "prompt"
+
+
+def test_anchor_stops_propagation(shot_dir: Path, project: Path) -> None:
+    """FR-SEG-06: correction re-propagation stops before the next anchor."""
+    eng, _ = _engine(shot_dir)
+    eng.session_open(P.SessionOpen(project=str(project)))
+    _click(eng, 1005)
+    _click(eng, 1020)
+    _propagate(eng, start=1005, direction="fwd")
+    assert eng.store is not None
+    frames = eng.store.frames("obj_0001")
+    assert frames == list(range(1005, 1021))
+    rec = eng.store.get("obj_0001", 1020)
+    assert rec is not None and rec.source == "prompt" and rec.version == 1
+
+
+def test_in_out_range(shot_dir: Path, project: Path) -> None:
+    """FR-SEG-07: frames outside in/out are untouched."""
+    eng, _ = _engine(shot_dir)
+    eng.session_open(P.SessionOpen(project=str(project)))
+    _click(eng, 1010)
+    _propagate(eng, start=1010, direction="both", in_frame=1008, out_frame=1012)
+    assert eng.store is not None
+    assert eng.store.frames("obj_0001") == list(range(1008, 1013))
+
+
+def test_locked_object_rejected_and_skipped(shot_dir: Path, project: Path) -> None:
+    """FR-LAY-01: lock prevents prompts and propagation from changing that object."""
+    eng, _ = _engine(shot_dir)
+    eng.session_open(P.SessionOpen(project=str(project)))
+    _click(eng, 1010)
+    proj = Project.load(project)
+    proj.object("obj_0001").locked = True
+    proj.save(project)
+    with pytest.raises(RpcError) as e:
+        _click(eng, 1011)
+    assert e.value.name == "E_PARAMS"
+    _propagate(eng, start=1010, direction="fwd")
+    assert eng.store is not None and eng.store.frames("obj_0001") == [1010]
+
+
+def test_box_and_concept(shot_dir: Path, project: Path) -> None:
+    """FR-SEG-02, FR-SEG-03."""
+    eng, rec = _engine(shot_dir)
+    eng.session_open(P.SessionOpen(project=str(project)))
+    cx, cy = _center(1001)
+    eng.prompt_box(
+        P.PromptBox(frame=1001, obj="obj_0002", box=(cx - 60, cy - 60, cx + 60, cy + 60))
+    )
+    assert eng.store is not None and _gt_iou(shot_dir, eng.store, "obj_0002", 1001) > 0.99
+    r = eng.prompt_concept(P.PromptConcept(frame=1001, text="star"))
+    assert r["objs"] == [{"id": "obj_0003", "name": "star_1"}]
+    assert rec.of("objects_added")[0]["objs"] == r["objs"]
+    assert eng.store.get("obj_0003", 1001) is not None
+
+
+def test_chunked_equals_unchunked(shot_dir: Path, project: Path, tmp_path: Path) -> None:
+    eng, _ = _engine(shot_dir, chunk_len=12)
+    eng.session_open(P.SessionOpen(project=str(project)))
+    _click(eng, 1001)
+    _propagate(eng, start=1001, direction="fwd")
+    assert eng.store is not None
+    assert eng.store.frames("obj_0001") == list(range(FIRST, LAST + 1))
+    assert min(_gt_iou(shot_dir, eng.store, "obj_0001", f) for f in range(FIRST, LAST + 1)) > 0.98
+    assert len(list((eng.mf.folder).glob("win_*"))) >= 2  # type: ignore[union-attr]
+
+
+def test_oom_retry_then_e_oom(shot_dir: Path, project: Path) -> None:
+    eng, rec = _engine(shot_dir, chunk_len=40, oom_over=25)
+    eng.session_open(P.SessionOpen(project=str(project)))
+    with pytest.raises(Exception, match="OOM"):
+        _click(eng, 1001)  # interactive session of 30 frames is over the limit
+    eng.chunk_len = 24
+    _click(eng, 1001)
+    eng.adapter.oom_over = 15  # type: ignore[attr-defined]
+    _propagate(eng, start=1001, direction="fwd")
+    assert rec.of("job_done")[-1]["status"] == "ok" and eng.chunk_len == 12
+    _click(eng, 1001)
+    eng.adapter.oom_over = 5  # type: ignore[attr-defined]
+    _propagate(eng, start=1001, direction="fwd")
+    done = rec.of("job_done")[-1]
+    assert done["status"] == "failed" and done["error"]["data"]["name"] == "E_OOM"
+
+
+def test_cancel_keeps_finished_frames(shot_dir: Path, project: Path) -> None:
+    """FR-SEG-05: cancel stops within 2 frames; finished frames kept."""
+    eng, rec = _engine(shot_dir, delay=0.02)
+    eng.session_open(P.SessionOpen(project=str(project)))
+    _click(eng, 1001)
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            _propagate(eng, start=1001, direction="fwd")
+        except BaseException as e:
+            errors.append(e)
+
+    t = threading.Thread(target=run)
+    t.start()
+
+    def job_progress() -> list[dict[str, Any]]:
+        return [p for p in rec.of("progress") if p["job"] != "build_frames"]
+
+    deadline = time.monotonic() + 10
+    while len(job_progress()) < 5:
+        assert t.is_alive() and not errors, errors
+        assert time.monotonic() < deadline
+        time.sleep(0.005)
+    job = job_progress()[-1]["job"]
+    eng.cancelled.add(job)
+    at_cancel = job_progress()[-1]["done"]
+    t.join()
+    assert rec.of("job_done")[-1]["status"] == "cancelled"
+    assert eng.store is not None
+    written = len(eng.store.frames("obj_0001")) - 1
+    assert at_cancel <= written <= at_cancel + 2
+
+
+# Out-of-process: CLI drives the engine over the pipe ------------------------------
+
+
+def _cli_project(shot_dir: Path, tmp_path: Path) -> Path:
+    folder = tmp_path / "cli.s3r"
+    assert cli_main(["new", str(shot_dir / "plate" / "plate.####.exr"), str(folder)]) == 0
+    return folder
+
+
+def test_cli_end_to_end(shot_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    folder = _cli_project(shot_dir, tmp_path)
+    x, y = _center(1015)
+    rc = cli_main(
+        [
+            "segment",
+            str(folder),
+            "--click",
+            "1015",
+            str(x),
+            str(y),
+            "--propagate",
+            "both",
+            "--start",
+            "1015",
+            "--adapter",
+            "fake",
+            "--fake-gt",
+            str(shot_dir / "gt.npz"),
+            "--chunk-len",
+            "16",
+        ]
+    )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "job ok" in out
+    store = MaskStore(folder / "masks.sqlite")
+    assert store.frames("obj_0001") == list(range(FIRST, LAST + 1))
+    store.close()
+    assert [p["kind"] for p in map(json.loads, open(folder / "prompts.jsonl"))] == ["pos_click"]
+
+
+def test_cli_cancel(shot_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    folder = _cli_project(shot_dir, tmp_path)
+    x, y = _center(1001)
+    rc = cli_main(
+        [
+            "segment",
+            str(folder),
+            "--click",
+            "1001",
+            str(x),
+            str(y),
+            "--propagate",
+            "fwd",
+            "--adapter",
+            "fake",
+            "--fake-gt",
+            str(shot_dir / "gt.npz"),
+            "--fake-delay",
+            "0.03",
+            "--cancel-after",
+            "4",
+        ]
+    )
+    assert rc == 0
+    assert "job cancelled" in capsys.readouterr().out
+
+
+def test_engine_busy_and_status(shot_dir: Path, project: Path) -> None:
+    from sam3roto.rpc.client import spawn_engine
+
+    eng = spawn_engine(
+        engine_args=[
+            "--adapter",
+            "fake",
+            "--fake-gt",
+            str(shot_dir / "gt.npz"),
+            "--fake-delay",
+            "0.05",
+        ]
+    )
+    try:
+        eng.client.call("session.open", {"project": str(project)})
+        x, y = _center(1001)
+        eng.client.call(
+            "prompt.points", {"frame": 1001, "obj": "obj_0001", "points": [[x, y]], "labels": [1]}
+        )
+        job = eng.client.call("propagate", {"start": 1001, "direction": "fwd"})["job"]
+        assert eng.client.call("engine.status")["busy"] is True
+        with pytest.raises(RpcError) as e:
+            eng.client.call(
+                "prompt.points",
+                {"frame": 1002, "obj": "obj_0001", "points": [[x, y]], "labels": [1]},
+            )
+        assert e.value.name == "E_BUSY"
+        eng.client.call("cancel", {"job": job})
+        with pytest.raises(RpcError) as e2:
+            eng.client.call("nope")
+        assert e2.value.name == "E_METHOD"
+    finally:
+        eng.stop()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGKILL; Windows uses TerminateProcess")
+def test_kill_engine_mid_propagation_keeps_masks(shot_dir: Path, project: Path) -> None:
+    """NFR-08: kill the engine at any moment; reopen loses at most the in-flight frame."""
+    from sam3roto.rpc.client import spawn_engine
+
+    seen: list[int] = []
+    eng = spawn_engine(
+        lambda m, p: seen.append(p["frame"]) if m == "mask_ready" else None,
+        ["--adapter", "fake", "--fake-gt", str(shot_dir / "gt.npz"), "--fake-delay", "0.03"],
+    )
+    eng.client.call("session.open", {"project": str(project)})
+    x, y = _center(1001)
+    eng.client.call(
+        "prompt.points", {"frame": 1001, "obj": "obj_0001", "points": [[x, y]], "labels": [1]}
+    )
+    eng.client.call("propagate", {"start": 1001, "direction": "fwd"})
+    while len(seen) < 8:
+        time.sleep(0.01)
+    os.kill(eng.proc.pid, signal.SIGKILL)
+    eng.proc.wait()
+    store = MaskStore(project / "masks.sqlite")
+    frames = store.frames("obj_0001")
+    assert set(seen) <= set(frames) and len(frames) <= len(seen) + 1
+    for f in frames:
+        assert store.get("obj_0001", f) is not None
+    assert store.db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    store.close()
