@@ -51,6 +51,7 @@ Per PRD 17.2: one branch per milestone, `m<N>-<topic>`, merged to `main` when it
 
 Newest first. One line per chunk.
 
+- 2026-10-12: First real plate (plates/ELOT0191_pl01_raw_4K_v01, UHD half DWAA, 1001-1240, linear sRGB confirmed; person in car). Model frames 2048x1152 look correct, gain 0.904. Model-frame build 18x faster via LUT.
 - 2026-10-12: A4, A5, A7 done on `m1-engine-store`: engine + CLI run end to end with FakeSamAdapter; crash-safety (NFR-08) passes on Linux. Remaining M1 exit for B: CLI on a real shot with Sam31Adapter. Next: A9 splines (largest risk), then A8, A10.
 - 2026-10-12: A1-A3, A6 done on `m0-spike`, merged to main. M0 GPU exit criteria (SAM spike, fps, VRAM, API notes) remain for B2.
 - 2026-10-12: Plan created.

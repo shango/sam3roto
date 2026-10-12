@@ -99,8 +99,8 @@ def probe(path: Path) -> ExrInfo:
         inp.close()
 
 
-def read_rgb(path: Path, rgb_source: str = RGB_DEFAULT) -> np.ndarray:
-    """Read the data window of the chosen RGB source as float32 (H, W, 3)."""
+def read_rgb(path: Path, rgb_source: str = RGB_DEFAULT, fmt: str = "float") -> np.ndarray:
+    """Read the data window of the chosen RGB source as (H, W, 3) float32 or float16."""
     part_name, _, names = rgb_source.rpartition(":")
     wanted = names.split(",")
     inp = _open(path)
@@ -114,7 +114,7 @@ def read_rgb(path: Path, rgb_source: str = RGB_DEFAULT) -> np.ndarray:
                 missing = [c for c in wanted if c not in chans]
                 if missing:
                     raise KeyError(f"{path}: channels {missing} not in {chans}")
-                pixels = inp.read_image(sub, 0, 0, spec.nchannels, "float")
+                pixels = inp.read_image(sub, 0, 0, spec.nchannels, fmt)
                 if pixels is None:
                     raise OSError(f"cannot read {path}: {inp.geterror()}")
                 pixels = np.asarray(pixels).reshape(spec.height, spec.width, spec.nchannels)

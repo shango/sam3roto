@@ -7,7 +7,9 @@ from sam3roto.io.model_input import (
     GAIN_MAX,
     GAIN_MIN,
     ColorParams,
+    apply_lut,
     compute_gain,
+    model_lut,
     model_scale,
     rolloff,
     sample_frame_indices,
@@ -115,3 +117,23 @@ def test_transform_hash_changes_with_params() -> None:
     b = transform_hash("p.####.exr", 1001, 1100, "R,G,B", ColorParams(ev=1.0), 1.0)
     assert a != b and len(a) == 40
     assert a == transform_hash("p.####.exr", 1001, 1100, "R,G,B", ColorParams(), 1.0)
+
+
+@pytest.mark.parametrize(("gain", "knee"), [(1.0, 0.8), (0.37, 0.5), (12.0, 0.95)])
+def test_lut_matches_reference_for_half(gain: float, knee: float) -> None:
+    """FR-COL-01: the fast path is exact for half plates."""
+    every = np.arange(65536, dtype=np.uint16).view(np.float16).reshape(256, 256, 1)
+    rgb = np.repeat(every, 3, axis=2)
+    ref = to_model_uint8(rgb.astype(np.float32), gain, knee)
+    np.testing.assert_array_equal(apply_lut(rgb, model_lut(gain, knee)), ref)
+
+
+def test_lut_within_one_step_for_float32() -> None:
+    """FR-COL-01: float32 plates through the table stay within 1/255 of the reference."""
+    rng = np.random.default_rng(1)
+    rgb = rng.lognormal(-2.0, 2.0, (200, 300, 3)) * rng.choice([-1, 1], (200, 300, 3))
+    rgb = rgb.astype(np.float32)
+    rgb[0, 0] = [np.nan, np.inf, -np.inf]
+    ref = to_model_uint8(rgb, 1.3, 0.8).astype(int)
+    fast = apply_lut(rgb, model_lut(1.3, 0.8)).astype(int)
+    assert np.abs(fast - ref).max() <= 1

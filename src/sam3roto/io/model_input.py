@@ -84,6 +84,23 @@ def to_model_uint8(rgb: np.ndarray, gain: float, knee: float) -> np.ndarray:
     return np.round(np.clip(srgb_encode(v), 0.0, 1.0) * 255.0).astype(np.uint8)
 
 
+def model_lut(gain: float, knee: float) -> np.ndarray:
+    """Steps 1 to 4 tabulated for every float16 bit pattern: (65536,) uint8.
+
+    For a fixed gain and knee the transform is per channel, so a half plate maps exactly
+    through this table; float32 plates are rounded to half first (error far below 1/255).
+    `to_model_uint8` stays the reference implementation.
+    """
+    every_half = np.arange(65536, dtype=np.uint16).view(np.float16).astype(np.float32)
+    return to_model_uint8(every_half, gain, knee)
+
+
+def apply_lut(rgb: np.ndarray, lut: np.ndarray) -> np.ndarray:
+    """Fast path of `to_model_uint8` using a table from `model_lut`."""
+    half = rgb if rgb.dtype == np.float16 else rgb.astype(np.float16)
+    return lut[half.view(np.uint16)]
+
+
 def model_scale(width: int, height: int, long_edge: int) -> float:
     """Scale from plate pixels to model-frame pixels (<= 1, never upscales)."""
     return min(1.0, long_edge / max(width, height))

@@ -14,4 +14,3 @@ dist/
 *.safetensors
 # test plates stay local, never in git
 /plates/
-/ELOT0191_pl01_raw_4K_v01/

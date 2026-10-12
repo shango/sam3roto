@@ -10,3 +10,6 @@
 - `store`: versioned `masks.sqlite` (WAL, COCO RLE), job undo, cleanup.
 - Engine process with JSON-RPC transport, `SamAdapter` protocol, `FakeSamAdapter`, chunked propagation with anchors, in/out, cancel and OOM retry; model-frame JPEG cache; `sam3roto-cli`.
 - `engine.shutdown` RPC method (docs/decisions/0001).
+
+### Changed
+- Model-frame build uses a 64K-entry half-float lookup table (exact vs the reference transform) and 4 reader threads: 4K, 240 frames went from 233 s to 13 s.

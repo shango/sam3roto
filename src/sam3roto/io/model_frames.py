@@ -7,7 +7,9 @@ so its presence means the cache is complete.
 
 import json
 import os
+from collections import deque
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -16,7 +18,7 @@ import numpy as np
 
 from sam3roto.core.atomic import write_json_atomic
 from sam3roto.io.exr import read_rgb
-from sam3roto.io.model_input import JPEG_QUALITY, model_scale, to_model_uint8
+from sam3roto.io.model_input import JPEG_QUALITY, apply_lut, model_lut, model_scale
 from sam3roto.io.sequence import Sequence
 
 JPEG_PARAMS = [
@@ -58,6 +60,7 @@ def build(
     hold_missing: bool = False,
     progress: Callable[[int, int], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
+    workers: int = 4,
 ) -> ModelFrames | None:
     """Write every model frame. Returns None if cancelled. Reuses a complete cache."""
     done = ModelFrames.load(folder)
@@ -65,25 +68,42 @@ def build(
         return done
     folder.mkdir(parents=True, exist_ok=True)
     frames = list(range(seq.first, seq.last + 1))
-    width = height = 0
-    scale = 1.0
-    for i, f in enumerate(frames):
-        if cancelled and cancelled():
-            return None
-        rgb = read_rgb(seq.resolve(f, hold_missing), rgb_source)
+    lut = model_lut(gain, knee)
+
+    def one(i: int) -> tuple[float, int, int]:
+        rgb = read_rgb(seq.resolve(frames[i], hold_missing), rgb_source, "half")
         h, w = rgb.shape[:2]
         scale = model_scale(w, h, long_edge)
-        img = to_model_uint8(rgb, gain, knee)
+        img = apply_lut(rgb, lut)
         if scale < 1.0:
             size = (round(w * scale), round(h * scale))
             img = cv2.resize(img, size, interpolation=cv2.INTER_AREA)
-        height, width = img.shape[:2]
         ok, buf = cv2.imencode(".jpg", cv2.cvtColor(img, cv2.COLOR_RGB2BGR), JPEG_PARAMS)
         if not ok:
-            raise OSError(f"JPEG encode failed for frame {f}")
+            raise OSError(f"JPEG encode failed for frame {frames[i]}")
         (folder / f"{i:05d}.jpg").write_bytes(buf.tobytes())
-        if progress:
-            progress(i + 1, len(frames))
+        return scale, img.shape[1], img.shape[0]
+
+    results: list[tuple[float, int, int]] = []
+    # Bounded window of in-flight frames so cancel stays responsive.
+    with ThreadPoolExecutor(workers) as pool:
+        pending: deque[Future[tuple[float, int, int]]] = deque()
+        nxt = 0
+        while len(results) < len(frames):
+            while nxt < len(frames) and len(pending) < workers * 2:
+                pending.append(pool.submit(one, nxt))
+                nxt += 1
+            results.append(pending.popleft().result())
+            if progress:
+                progress(len(results), len(frames))
+            if cancelled and cancelled():
+                for fut in pending:
+                    fut.cancel()
+                return None
+    sizes = {r[1:] for r in results}
+    if len(sizes) != 1:
+        raise ValueError(f"plate frames differ in size: {sorted(sizes)}")
+    scale, width, height = results[0]
     mf = ModelFrames(folder, seq.first, len(frames), scale, width, height)
     meta = {k: v for k, v in asdict(mf).items() if k != "folder"}
     write_json_atomic(folder / "meta.json", meta)
