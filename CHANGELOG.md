@@ -10,6 +10,7 @@
 - `store`: versioned `masks.sqlite` (WAL, COCO RLE), job undo, cleanup.
 - Engine process with JSON-RPC transport, `SamAdapter` protocol, `FakeSamAdapter`, chunked propagation with anchors, in/out, cancel and OOM retry; model-frame JPEG cache; `sam3roto-cli`.
 - `engine.shutdown` RPC method (docs/decisions/0001).
+- Decision 0004 (proposed): LTX-2.5 Alpha Gen soft-edge matte pass gated by SAM masks; B3a spike added to the build plan. Artist GPU set to RTX 5090, 32 GB (PRD 3).
 - `export`: Cryptomatte writer (MurmurHash3_x86_32 port, uint32_to_float32, manifest metadata, 6 FLOAT rank pairs, ZIP), holdouts and layer order, per-object HALF alpha, `export_manifest.json` v1, frame range and naming templates; `sam3roto-cli export`; `tools/decode_crypto.py` (FR-EXP-01/02/06/07, docs/decisions/0003).
 
 ### Fixed

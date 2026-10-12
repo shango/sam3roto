@@ -18,5 +18,6 @@ Runtime dependencies named in the PRD (sections 3, 4, 13). Any addition needs ap
 | sam3 (pinned commit) | engine (Windows only) | SAM License | PRD 3 |
 | zstandard | store (mask logits, PRD 8) | BSD-3 | PRD 8; approved by the user 2026-10-12, add with `uv add zstandard` in B3 |
 | jsonschema | export (`.rbj` validation, A10) | MIT | PRD 10.3; approved by the user 2026-10-12, add with `uv add` when A10 starts |
+| LTX-2.5 22B distilled + IC-LoRA Alpha Gen (weights) | engine matte pass (decision 0004) | LTX-2.x Community License (free under 10M USD ARR) | Decision 0004; approved by the user 2026-10-12. Weights gated, never in the app installer; ship the license text |
 
 Dev only: pytest (MIT), ruff (MIT), pyright (MIT).

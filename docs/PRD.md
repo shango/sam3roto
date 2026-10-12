@@ -69,7 +69,7 @@ The stack follows the official SAM 3 requirements: Python 3.12+, PyTorch 2.7+, a
 | Area | Constraint | Notes |
 | --- | --- | --- |
 | OS | Windows 10 22H2 or Windows 11, x64 | No ARM |
-| GPU | NVIDIA with CUDA 12.8 wheel support | cu128 wheels also cover RTX 50-series; minimum VRAM decided in M0 |
+| GPU | NVIDIA with CUDA 12.8 wheel support | cu128 wheels also cover RTX 50-series. Artist workstations: RTX 5090, 32 GB VRAM (project owner, 2026-10-12) |
 | Python | 3.12 (portable, bundled) | Matches sam3 |
 | PyTorch | Pinned 2.10.0 + cu128 | The sam3 README install command uses this build |
 | SAM | `facebookresearch/sam3` pinned to a commit with SAM 3.1 support | SAM 3.1 needs the latest repo code, not an older install |
@@ -720,7 +720,7 @@ The two risks most likely to move the schedule are spline stability on real foot
 
 **Open decisions (needed by the milestone shown)**
 
-- [ ] Lowest GPU and VRAM on artist workstations (M0)
+- [x] Lowest GPU and VRAM on artist workstations (M0): RTX 5090, 32 GB (2026-10-12). Enables the LTX matte pass, decision 0004
 - [ ] Three real test plates with permission to use internally (M0)
 - [ ] Nuke version in use (M6)
 - [ ] Silhouette version in use, and whether 2026 with MCP is available on the dev machine (M6)

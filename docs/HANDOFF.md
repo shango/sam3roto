@@ -1,6 +1,6 @@
 # Handoff: SAM 3 Roto build
 
-Last updated: 2026-10-12, end of session 2 (last Linux session). **The next session runs on the Windows GPU box (Phase B).** Read this first, then `docs/BUILD_PLAN.md` (status table + handoff log), then the PRD sections for the work you pick up.
+Last updated: 2026-10-12, end of session 2 (last Linux session), plus a planning update the same evening (decision 0004, RTX 5090). **The next session runs on the Windows GPU box (Phase B).** Read this first, then `docs/BUILD_PLAN.md` (status table + handoff log), then the PRD sections for the work you pick up.
 
 ## Where things are
 
@@ -19,10 +19,11 @@ Last updated: 2026-10-12, end of session 2 (last Linux session). **The next sess
 2. **B1:** `uv sync --extra engine`: torch 2.10.0+cu128, triton-windows 3.6 (verify the pairing), then install `sam3` from a pinned commit with SAM 3.1 (pin it in `pyproject.toml`, record the commit in `docs/sam3_api_notes.md`). The user needs gated access to `facebook/sam3.1` on Hugging Face; weights go to `%LOCALAPPDATA%\SAM3Roto\models`, SHA-256 verified, never committed.
 3. **B2 M0 spike:** SAM 3.1 on a real 2K EXR shot (ELOT0191 model frames are 2048x1152). Write `docs/sam3_api_notes.md` (exact upstream request names, mask and logits shapes), record fps and peak VRAM.
 4. **B3:** real `Sam31Adapter` in `src/sam3roto/engine/sam3_adapter.py` (currently a stub raising `NotImplementedError`) behind the `SamAdapter` protocol; `-m gpu` tests. Store logits (PRD 8: float16, 1/4 res, zstd); `zstandard` (BSD) is approved: `uv add zstandard`. Then switch the export coverage default to (a) logits (decision 0003 item 4).
-5. **B4, the user's top priority:** run `solve_object` on real SAM masks from ELOT0191 and at least one more shot, and **revisit every item of decision 0002** (spline flow prediction, re-key) on real masks before freezing `tests/thresholds.toml`. The user considers spline stability critical to get right.
-6. **A10 (do it here, hosts are testable here):** `.rbj` writer, `schemas/rbj_v1.schema.json` (`jsonschema` approved: `uv add jsonschema`), Nuke importer `hosts/nuke/sam3roto_nuke` (test with `nuke -t`), Silhouette importer `hosts/silhouette/sam3roto_sfx` (Silhouette 2026 MCP server, offline mode). The user's priority is Nuke and Silhouette compatibility.
-7. **B6:** check every layer is pickable in Nuke's Cryptomatte gizmo, including a name whose hash needed the exponent fix (decision 0003 item 5).
-8. Then A11 UI (against the real engine, named pipes), A12/B7 installer, B8 pilot.
+5. **B3a, LTX spike (decision 0004, proposed):** only on an RTX 5090 (32 GB); the A4000 cannot run LTX-2.5. Read 0004 first. Separate venv for `ltx_pipelines` (do not disturb the torch 2.10.0 pin). Compare Alpha Gen on an ELOT0191 crop (at most 1920x1088, multiples of 32, `8n+1` frames, empty prompt) against SAM 3.1 logits coverage. Record peak VRAM, time per 121-frame chunk, INT8 vs NVFP4, and whether a cached empty-prompt tensor matches a live Gemma encode. Report to the user before building anything. If no 5090 is available yet, skip to B4 and come back.
+6. **B4, the user's top priority:** run `solve_object` on real SAM masks from ELOT0191 and at least one more shot, and **revisit every item of decision 0002** (spline flow prediction, re-key) on real masks before freezing `tests/thresholds.toml`. The user considers spline stability critical to get right.
+7. **A10 (do it here, hosts are testable here):** `.rbj` writer, `schemas/rbj_v1.schema.json` (`jsonschema` approved: `uv add jsonschema`), Nuke importer `hosts/nuke/sam3roto_nuke` (test with `nuke -t`), Silhouette importer `hosts/silhouette/sam3roto_sfx` (Silhouette 2026 MCP server, offline mode). The user's priority is Nuke and Silhouette compatibility.
+8. **B6:** check every layer is pickable in Nuke's Cryptomatte gizmo, including a name whose hash needed the exponent fix (decision 0003 item 5).
+9. Then A11 UI (against the real engine, named pipes), A12/B7 installer, B8 pilot.
 
 ## Done
 
@@ -40,7 +41,9 @@ Last updated: 2026-10-12, end of session 2 (last Linux session). **The next sess
 - `0001-engine-shutdown.md`: added `engine.shutdown` RPC (not in PRD 7). Adopted.
 - `0002-spline-flow-prediction.md`: signed off 2026-10-12. **Revisit on real masks in B4.**
 - `0003-export-semantics.md`: holdout = A * (1 - B); alpha gets holdouts, Cryptomatte gets holdouts + layer order; mask coverage until logits exist; manifest stores the pixel float's bits (deviates from the PRD's "raw hash" wording, approved by the user for Nuke compatibility); name freezing deferred to A11.
-- `dependencies.md`: `jsonschema` (add in A10) and `zstandard` (add in B3) approved.
+- `0004-ltx-alpha-gen-matte.md`: **proposed.** Hybrid: SAM 3.1 keeps selection, tracking, splines and Cryptomatte IDs; LTX-2.5 Alpha Gen adds soft-edge coverage, gated by the dilated SAM mask. Code gated on the B3a spike.
+- `dependencies.md`: `jsonschema` (add in A10) and `zstandard` (add in B3) approved. LTX-2.5 weights (LTX-2.x Community License) approved 2026-10-12.
+- Artist GPU: RTX 5090, 32 GB (PRD 3).
 
 ## Known gaps and open issues
 
