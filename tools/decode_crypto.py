@@ -16,11 +16,9 @@ import OpenImageIO as oiio
 
 
 def _hex_to_id(hex_hash: str) -> np.float32:
-    """Manifest hex (raw hash) to the pixel float, with the uint32_to_float32 exponent fix."""
-    h = int(hex_hash, 16)
-    if (h >> 23) & 0xFF in (0, 255):
-        h ^= 1 << 23
-    return np.float32(struct.unpack("<f", struct.pack("<I", h))[0])
+    """Manifest hex to the pixel float by reinterpreting its bits, as Nuke's gizmo does
+    (Psyop `CryptomatteInfo.parse_manifest`)."""
+    return np.float32(struct.unpack("<f", struct.pack("<I", int(hex_hash, 16)))[0])
 
 
 def decode(path: Path, layer: str | None = None) -> dict[str, np.ndarray]:

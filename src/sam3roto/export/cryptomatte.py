@@ -6,6 +6,7 @@ specification (BSD-3, https://github.com/Psyop/Cryptomatte).
 """
 
 import json
+import struct
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -18,15 +19,21 @@ LAYER = "CryptoObject"
 RANKS = 6
 
 
+def float_bits(f: float) -> int:
+    return struct.unpack("<I", struct.pack("<f", f))[0]
+
+
 def layer_key(layer: str) -> str:
     """First 7 hex digits of the layer name's hash: the `cryptomatte/<key>/` prefix."""
     return f"{mmh3_32(layer.encode('utf-8')):08x}"[:7]
 
 
 def metadata(layer: str, names: Sequence[str]) -> dict[str, str]:
-    """Header attributes; the manifest maps each name to its raw 8-digit hex hash."""
+    """Header attributes. The manifest maps each name to the 8-digit hex of its pixel
+    float's bits (the hash after the exponent fix): Nuke's gizmo reinterprets these bits
+    directly, so a raw hash would not match for names that need the fix (decision 0003)."""
     key = f"cryptomatte/{layer_key(layer)}"
-    manifest = {n: f"{mmh3_32(n.encode('utf-8')):08x}" for n in names}
+    manifest = {n: f"{float_bits(id_float(n)):08x}" for n in names}
     return {
         f"{key}/name": layer,
         f"{key}/hash": "MurmurHash3_32",

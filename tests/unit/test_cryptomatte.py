@@ -65,7 +65,18 @@ def test_layer_key_and_metadata() -> None:
     assert md[f"cryptomatte/{key}/hash"] == "MurmurHash3_32"
     assert md[f"cryptomatte/{key}/conversion"] == "uint32_to_float32"
     manifest = json.loads(md[f"cryptomatte/{key}/manifest"])
-    assert manifest == {n: f"{mmh3_32(n.encode()):08x}" for n in names}
+    assert manifest == {n: f"{_bits(id_float(n)):08x}" for n in names}
+
+
+def test_manifest_matches_pixels_for_exponent_fixed_names(tmp_path: Path) -> None:
+    """Nuke reads manifest hex as float bits: names needing the fix must still match."""
+    name = next(
+        f"obj{i}" for i in range(5000) if (mmh3_32(f"obj{i}".encode()) >> 23) & 0xFF in (0, 255)
+    )
+    cov = {"o": np.ones((2, 2), np.float32)}
+    path = tmp_path / "c.exr"
+    write_frame(path, "CryptoObject", {"o": name}, cov, (0, 0, 1, 1), (0, 0, 1, 1))
+    np.testing.assert_array_equal(decode(path)[name], cov["o"])
 
 
 def test_layer_order_front_to_back_and_holdouts() -> None:
