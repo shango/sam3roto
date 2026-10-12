@@ -7,7 +7,7 @@ Last updated: 2026-10-12, session 2. Read this first, then `docs/BUILD_PLAN.md` 
 | Item | Value |
 | --- | --- |
 | Repo | `/home/sgold/dev/repos/pproto` (local folder name), remote `github.com/shango/sam3roto` (private) |
-| Branches | `main` has M0 + M1 CPU subsets merged. `m5-splines` is active, pushed, **not merged** |
+| Branches | `main` has M0 + M1 CPU subsets merged. `m5-splines` merged to `main` (CPU subset; real-shot exit criteria wait for Phase B) |
 | CI | GitHub Actions on `windows-latest`: ruff, pyright, pytest. Green on `main` |
 | Tests | 168 passed + 2 strict xfails (known gaps), about 2 min locally; `-m slow` adds the NFR-05 2K throughput test |
 | Machine now | Linux/WSL2, no GPU (Phase A). Windows GPU box later (Phase B) |
@@ -33,8 +33,8 @@ Last updated: 2026-10-12, session 2. Read this first, then `docs/BUILD_PLAN.md` 
 
 ## Decisions needing the user's sign-off
 
+- `docs/decisions/0002-spline-flow-prediction.md`: **signed off 2026-10-12, M5 merged.** The user considers spline stability critical: revisit every item in 0002 on the GPU box with real SAM masks (Phase B4) before freezing thresholds.
 - `docs/decisions/0001-engine-shutdown.md`: added `engine.shutdown` RPC (not in PRD 7).
-- `docs/decisions/0002-spline-flow-prediction.md`: several deviations from PRD 9 stage 4, all measured (for example rotate slide dropped from 17 px to about 2.5 px). Includes known gaps.
 - Not yet asked: adding `zstandard` (BSD) to compress mask logits (PRD 8). Logits are currently not stored; the fake adapter has none.
 
 ## Known gaps and open issues
@@ -52,7 +52,6 @@ Last updated: 2026-10-12, session 2. Read this first, then `docs/BUILD_PLAN.md` 
 
 1. **Finish A9:**
    - run `solve_object` on real masks from the plate. This needs masks; with no GPU, use `FakeSamAdapter` flood fill or hand-made masks.
-   - merge `m5-splines` into `main` once the user signs off decision 0002
 2. **A8 export:** Cryptomatte writer (MurmurHash3 port, uint32_to_float32, manifest, FLOAT/ZIP, rank pairs, holdouts, layer order) + pure-Python decoder test; per-object alpha; `export_manifest.json`. Use `io/exr.write_exr`, which handles per-channel formats. Note: OpenEXR stores channels sorted by name.
 3. **A10:** `.rbj` writer + `schemas/rbj_v1.schema.json` (adding `jsonschema` needs user approval), Nuke and Silhouette importers (untestable on Linux, test in B6).
 4. **A11:** PySide6 UI shell against the fake engine (offscreen Qt tests).

@@ -1,6 +1,6 @@
 # 0002: Spline flow prediction changes (PRD 9, stage 4 step 2)
 
-Date: 2026-10-12. Status: proposed, needs sign-off (deviates from PRD 9).
+Date: 2026-10-12. Status: accepted by the project owner 2026-10-12 (supersedes PRD 9 stage 4 step 2, step 5 handle directions, and stage 5 re-key alignment and blend where they differ). **Must be revisited on the GPU box (Phase B4)** with real SAM 3.1 masks: re-measure slide on real shots and re-confirm or revise each item before thresholds are frozen.
 
 Measured with `tools/spline_bench.py` (car shape, 480x320, 40 frames, key frame 0, DIS PRESET_MEDIUM on the 8-bit model frames). Metric: p95 tangential slide against ground-truth material points.
 
