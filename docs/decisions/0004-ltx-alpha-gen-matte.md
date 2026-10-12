@@ -1,6 +1,6 @@
 # 0004: LTX-2.5 Alpha Gen as the soft-edge matte pass (PRD 2, 3, 8, 10.1, 13)
 
-Date: 2026-10-12. Status: **proposed**, needs project owner sign-off before any code. Supersedes PRD 2 "Out of v1: soft-edge matting" and v2 backlog item 1 (ViTMatte or MatAnyone 2) if accepted.
+Date: 2026-10-12. Status: **proposed**. LTX-2.x Community License approved in writing by the project owner 2026-10-12; build items 1 to 5 stay gated on the spike. Supersedes PRD 2 "Out of v1: soft-edge matting" and v2 backlog item 1 (ViTMatte or MatAnyone 2) if accepted.
 
 ## Problem
 
@@ -40,7 +40,7 @@ Artist workstations are RTX 5090, 32 GB of VRAM (project owner, 2026-10-12). Thi
 5. **`export/shot.py`**: coverage source `"matte"`. Upscale (guided by the plate when the crop was downscaled), gate, then the existing holdouts, layer order, alpha and Cryptomatte writers unchanged.
 6. **Docs**: PRD 2 (move soft-edge matting into scope), PRD 3 (32 GB VRAM), PRD 8 schema, PRD 10.1 coverage options, PRD 13 weights package, `dependencies.md` row for LTX-2.5.
 
-## Licensing (needs written approval, working agreement 4)
+## Licensing (approved by the project owner 2026-10-12, working agreement 4)
 
 LTX-2.x Community License: commercial and production use at no cost for organizations under 10 million USD annual recurring revenue. Weights are gated on Hugging Face. Ship them like SAM: never in the app installer; a separate internal weights package with SHA-256 verification. Ship the license text.
 
