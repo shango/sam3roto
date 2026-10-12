@@ -1,0 +1,313 @@
+"""Track-then-fit (PRD 9, stage 4).
+
+Points are fitted once on the key frame and then carried by optical flow; each frame a
+small least-squares problem pulls them onto the mask edge, and only the normal component
+of that correction is kept, so points never slide along the outline.
+"""
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+
+import numpy as np
+from scipy import ndimage
+from scipy.optimize import least_squares
+
+from sam3roto.splines.bezier import cubic, rasterize
+from sam3roto.splines.fit import contour_from_mask
+from sam3roto.splines.flow import sample
+
+
+@dataclass(frozen=True)
+class TrackSettings:
+    w_c: float = 1.0  # stay on the mask edge
+    w_f: float = 0.5  # follow image motion
+    w_s: float = 0.2  # keep spacing
+    w_a: float = 0.1  # smooth motion
+    normal_samples: tuple[float, ...] = (3.0, 4.0, 5.0, 6.0, 7.0, 8.0)  # px off the curve
+    # PRD 9 says 2 px; at that value any object slower than 2 px/frame against a static
+    # background gets half its motion. See docs/decisions/0002-spline-flow-prediction.md.
+    disagree_px: float = 0.5  # inside/outside flow disagreement that favours inside
+    affine_depth_px: float = 8.0  # interior region used for the shape's affine motion
+    local_px: tuple[float, float] = (0.5, 2.0)  # local deviation blended in over this range
+    refit_px: float = 2.5  # drift guard: mean contour distance
+    refit_frames: int = 3
+    min_iou: float = 0.92
+
+
+@dataclass
+class TrackResult:
+    shapes: np.ndarray  # (T, N, 6)
+    predictions: np.ndarray  # (T, N, 2) flow predictions (key frame: the fit itself)
+    needs_key: list[int] = field(default_factory=list)  # frame indices flagged by drift guard
+    contour_dist: np.ndarray = field(default_factory=lambda: np.zeros(0))  # (T,) mean |d|
+    iou: np.ndarray = field(default_factory=lambda: np.zeros(0))  # (T,)
+
+
+def tangents(pts: np.ndarray) -> np.ndarray:
+    t = np.roll(pts, -1, axis=0) - np.roll(pts, 1, axis=0)
+    return t / (np.linalg.norm(t, axis=1, keepdims=True) + 1e-12)
+
+
+def normals(pts: np.ndarray) -> np.ndarray:
+    """Outward unit normals for a clockwise (y-down) closed polygon."""
+    t = tangents(pts)
+    return np.stack([t[:, 1], -t[:, 0]], axis=1)
+
+
+def signed_distance(soft: np.ndarray) -> np.ndarray:
+    """Approximate signed distance to the 0.5 contour, px, positive outside."""
+    inside = soft >= 0.5
+    d_in = np.asarray(ndimage.distance_transform_edt(inside))
+    d_out = np.asarray(ndimage.distance_transform_edt(~inside))
+    return np.where(inside, 0.5 - d_in, d_out - 0.5).astype(np.float32)
+
+
+def affine_motion(flow: np.ndarray, soft: np.ndarray, depth: float) -> np.ndarray | None:
+    """Robust (Huber) affine fit to the flow deep inside the mask; (2, 3) or None."""
+    inside = np.asarray(ndimage.distance_transform_edt(soft >= 0.5)) > depth
+    ys, xs = np.nonzero(inside)
+    if len(xs) < 50:
+        return None
+    step = max(1, len(xs) // 4000)
+    xs, ys = xs[::step].astype(np.float64), ys[::step].astype(np.float64)
+    f = flow[ys.astype(int), xs.astype(int)].astype(np.float64)
+    a = np.stack([xs, ys, np.ones_like(xs)], axis=1)
+    w = np.ones(len(xs))
+    sol = np.zeros((3, 2))
+    for _ in range(5):  # IRLS with Huber weights, 1 px scale
+        sw = np.sqrt(w)[:, None]
+        sol, *_ = np.linalg.lstsq(a * sw, f * sw, rcond=None)
+        r = np.linalg.norm(a @ sol - f, axis=1)
+        w = np.where(r <= 1.0, 1.0, 1.0 / np.maximum(r, 1e-9))
+    return sol.T
+
+
+def predict(
+    pts: np.ndarray, flow: np.ndarray, settings: TrackSettings, soft: np.ndarray | None = None
+) -> np.ndarray:
+    """Stage 4 step 2: flow prediction for each control point.
+
+    Local flow is the median on short normal segments inside and outside the curve (inside
+    only when they disagree). Flow near a motion boundary is blurred, so when `soft` (the
+    current mask) is given, the shape's affine motion from deep-interior flow is used and the
+    local flow only where it deviates from it by more than `local_px` (non-rigid parts).
+    """
+    n = normals(pts)
+    offs = np.asarray(settings.normal_samples)
+    inside = pts[:, None, :] - n[:, None, :] * offs[None, :, None]
+    outside = pts[:, None, :] + n[:, None, :] * offs[None, :, None]
+    k = len(offs)
+    f_in = sample(flow, inside.reshape(-1, 2)).reshape(-1, k, 2)
+    f_out = sample(flow, outside.reshape(-1, 2)).reshape(-1, k, 2)
+    m_in = np.median(f_in, axis=1)
+    m_out = np.median(f_out, axis=1)
+    m_all = np.median(np.concatenate([f_in, f_out], axis=1), axis=1)
+    disagree = np.linalg.norm(m_in - m_out, axis=1) > settings.disagree_px
+    local = pts + np.where(disagree[:, None], m_in, m_all)
+    aff = affine_motion(flow, soft, settings.affine_depth_px) if soft is not None else None
+    if aff is None:
+        return local
+    rigid = pts + np.c_[pts, np.ones(len(pts))] @ aff.T
+    dev = local - rigid
+    lo, hi = settings.local_px
+    w = np.clip((np.linalg.norm(dev, axis=1) - lo) / (hi - lo), 0.0, 1.0)
+    return rigid + w[:, None] * dev
+
+
+def solve(
+    pred: np.ndarray,
+    cur: np.ndarray,
+    prev: np.ndarray | None,
+    sd: np.ndarray,
+    rest: np.ndarray,
+    settings: TrackSettings,
+) -> np.ndarray:
+    """Stage 4 step 3: minimise the PRD 9 energy, warm-started from the prediction.
+
+    `rest` are the key frame's neighbour spacings, rescaled by the caller for the shape's
+    current size so the spacing term does not fight uniform scaling. The Jacobian is
+    analytic.
+    """
+    n = len(pred)
+    wc, wf, ws, wa = (np.sqrt(w) for w in (settings.w_c, settings.w_f, settings.w_s, settings.w_a))
+    gy, gx = np.gradient(sd)
+    accel = prev is not None
+    rows = n * (4 + (2 if accel else 0))
+    eye = np.eye(2 * n)
+
+    def residuals(x: np.ndarray) -> np.ndarray:
+        p = x.reshape(n, 2)
+        r = [wc * sample(sd, p), wf * (p - pred).ravel()]
+        r.append(ws * (np.linalg.norm(np.roll(p, -1, axis=0) - p, axis=1) - rest))
+        if accel:
+            r.append(wa * (p - 2 * cur + prev).ravel())
+        return np.concatenate(r)
+
+    def jacobian(x: np.ndarray) -> np.ndarray:
+        p = x.reshape(n, 2)
+        j = np.zeros((rows, 2 * n))
+        idx = np.arange(n)
+        j[idx, 2 * idx] = wc * sample(gx, p)
+        j[idx, 2 * idx + 1] = wc * sample(gy, p)
+        j[n : 3 * n] = wf * eye
+        d = np.roll(p, -1, axis=0) - p
+        u = d / (np.linalg.norm(d, axis=1, keepdims=True) + 1e-12)
+        nxt = (idx + 1) % n
+        r0 = 3 * n
+        j[r0 + idx, 2 * idx] -= ws * u[:, 0]
+        j[r0 + idx, 2 * idx + 1] -= ws * u[:, 1]
+        j[r0 + idx, 2 * nxt] += ws * u[:, 0]
+        j[r0 + idx, 2 * nxt + 1] += ws * u[:, 1]
+        if accel:
+            j[4 * n :] = wa * eye
+        return j
+
+    fit = least_squares(residuals, pred.ravel(), jac=jacobian, method="trf")  # type: ignore[arg-type]
+    return fit.x.reshape(n, 2)
+
+
+def normal_snap(solved: np.ndarray, pred: np.ndarray) -> np.ndarray:
+    """Stage 4 step 4: keep only the normal component of the correction."""
+    n = normals(pred)
+    along = np.einsum("ij,ij->i", solved - pred, n)
+    return pred + along[:, None] * n
+
+
+def _local_frames(pts: np.ndarray) -> np.ndarray:
+    """Per-point rotation angle of the neighbour chord."""
+    t = np.roll(pts, -1, axis=0) - np.roll(pts, 1, axis=0)
+    return np.arctan2(t[:, 1], t[:, 0])
+
+
+def _rotate(v: np.ndarray, ang: np.ndarray) -> np.ndarray:
+    c, s = np.cos(ang), np.sin(ang)
+    return np.stack([c * v[:, 0] - s * v[:, 1], s * v[:, 0] + c * v[:, 1]], axis=1)
+
+
+class HandleModel:
+    """Stage 4 step 5: handle directions from neighbour points, lengths by least squares.
+
+    Directions are the key frame's handle directions expressed relative to the neighbour
+    chord (so corners stay corners); lengths are solved per segment against the contour.
+    """
+
+    def __init__(self, key: np.ndarray) -> None:
+        pts = key[:, :2]
+        ang = _local_frames(pts)
+        self.in_dir = _rotate(key[:, 2:4] - pts, -ang)
+        self.out_dir = _rotate(key[:, 4:6] - pts, -ang)
+        chord = np.linalg.norm(np.roll(pts, -1, axis=0) - pts, axis=1) + 1e-9
+        self.out_ratio = np.linalg.norm(self.out_dir, axis=1) / chord
+        self.in_ratio = np.linalg.norm(self.in_dir, axis=1) / np.roll(chord, 1)
+        self.in_dir /= np.linalg.norm(self.in_dir, axis=1, keepdims=True) + 1e-12
+        self.out_dir /= np.linalg.norm(self.out_dir, axis=1, keepdims=True) + 1e-12
+
+    def handles(self, pts: np.ndarray, contour: np.ndarray | None) -> np.ndarray:
+        n = len(pts)
+        ang = _local_frames(pts)
+        d_in, d_out = _rotate(self.in_dir, ang), _rotate(self.out_dir, ang)
+        chord = np.linalg.norm(np.roll(pts, -1, axis=0) - pts, axis=1)
+        a = self.out_ratio * chord  # out length at i
+        b = np.roll(self.in_ratio, -1) * chord  # in length at i + 1
+        if contour is not None:
+            idx = np.argmin(np.linalg.norm(contour[None] - pts[:, None], axis=2), axis=1)
+            steps = (np.roll(idx, -1) - idx) % len(contour)
+            if steps.sum() == len(contour):  # anchors appear in contour order
+                for i in range(n):
+                    j = (i + 1) % n
+                    run = contour[(idx[i] + np.arange(steps[i] + 1)) % len(contour)]
+                    if len(run) >= 4:
+                        a[i], b[i] = _solve_lengths(pts[i], pts[j], d_out[i], d_in[j], run,
+                                                    a[i], b[i])  # fmt: skip
+        out = np.empty((n, 6))
+        out[:, :2] = pts
+        out[:, 4:6] = pts + d_out * a[:, None]
+        out[:, 2:4] = pts + d_in * np.roll(b, 1)[:, None]
+        return out
+
+
+def _solve_lengths(
+    p0: np.ndarray, p3: np.ndarray, d0: np.ndarray, d3: np.ndarray, run: np.ndarray,
+    a0: float, b0: float,
+) -> tuple[float, float]:  # fmt: skip
+    """Linear least squares for the two handle lengths of one segment."""
+    d = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(run, axis=0), axis=1))])
+    u = d / d[-1] if d[-1] > 0 else np.linspace(0, 1, len(run))
+    b1, b2 = 3 * (1 - u) ** 2 * u, 3 * (1 - u) * u**2
+    base = cubic(np.array([p0, p0, p3, p3]), u)
+    A = np.stack([(b1[:, None] * d0).ravel(), (b2[:, None] * d3).ravel()], axis=1)
+    sol, *_ = np.linalg.lstsq(A, (run - base).ravel(), rcond=None)
+    chord = float(np.linalg.norm(p3 - p0))
+    a, b = float(sol[0]), float(sol[1])
+    if not (0 < a < chord and 0 < b < chord):
+        return a0, b0
+    return a, b
+
+
+def _iou(a: np.ndarray, b: np.ndarray) -> float:
+    union = (a | b).sum()
+    return float((a & b).sum() / union) if union else 1.0
+
+
+def track(
+    key_shape: np.ndarray,
+    key: int,
+    masks: Sequence[np.ndarray],
+    flows: Callable[[int, int], np.ndarray],
+    settings: TrackSettings | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> TrackResult:
+    """Track a key-frame shape through every frame, both directions from `key`.
+
+    `masks` are soft plate-resolution masks per frame index; `flows(a, b)` returns dense
+    flow from frame a to frame b in plate pixels.
+    """
+    st = settings or TrackSettings()
+    t_count, n = len(masks), len(key_shape)
+    shapes = np.zeros((t_count, n, 6))
+    preds = np.zeros((t_count, n, 2))
+    shapes[key] = key_shape
+    preds[key] = key_shape[:, :2]
+    hm = HandleModel(key_shape)
+    key_pts = key_shape[:, :2]
+    rest0 = np.linalg.norm(np.roll(key_pts, -1, axis=0) - key_pts, axis=1)
+    perim0 = rest0.sum()
+    sds: dict[int, np.ndarray] = {}
+    for direction in (1, -1):
+        prev: np.ndarray | None = None
+        cur = key_pts
+        t = key
+        while 0 <= t + direction < t_count:
+            if cancelled and cancelled():
+                raise InterruptedError
+            nxt = t + direction
+            pred = predict(cur, flows(t, nxt), st, masks[t])
+            if nxt not in sds:
+                sds[nxt] = signed_distance(masks[nxt])
+            sd = sds[nxt]
+            pp = np.roll(pred, -1, axis=0) - pred
+            rest = rest0 * (np.linalg.norm(pp, axis=1).sum() / perim0)
+            solved = solve(pred, cur, prev, sd, rest, st)
+            pts = normal_snap(solved, pred)
+            try:
+                contour = contour_from_mask(masks[nxt])
+            except ValueError:
+                contour = None
+            shapes[nxt] = hm.handles(pts, contour)
+            preds[nxt] = pred
+            prev, cur, t = cur, pts, nxt
+    # Drift guard (stage 4 step 6).
+    h, w = masks[0].shape
+    dist = np.zeros(t_count)
+    iou = np.ones(t_count)
+    for t in range(t_count):
+        sd = sds[t] if t in sds else signed_distance(masks[t])
+        dist[t] = float(np.mean(np.abs(sample(sd, shapes[t, :, :2]))))
+        iou[t] = _iou(rasterize(shapes[t], h, w) >= 0.5, masks[t] >= 0.5)
+    flagged = set(np.flatnonzero(iou < st.min_iou).tolist())
+    run = 0
+    for t in range(t_count):
+        run = run + 1 if dist[t] > st.refit_px else 0
+        if run >= st.refit_frames:
+            flagged.add(t)
+    return TrackResult(shapes, preds, sorted(flagged), dist, iou)
