@@ -18,7 +18,7 @@ Last updated: 2026-10-12, end of session 2 (last Linux session). **The next sess
    `uv run ruff check .`, `uv run ruff format --check .`, `uv run pyright`, `uv run pytest`, and `uv run pytest -m slow` (NFR-05 on this CPU; target 10 fps per 32-point shape at 2K). Make sure each step's exit code is checked; piping into `tail` once hid a pyright error.
 2. **B1:** `uv sync --extra engine`: torch 2.10.0+cu128, triton-windows 3.6 (verify the pairing), then install `sam3` from a pinned commit with SAM 3.1 (pin it in `pyproject.toml`, record the commit in `docs/sam3_api_notes.md`). The user needs gated access to `facebook/sam3.1` on Hugging Face; weights go to `%LOCALAPPDATA%\SAM3Roto\models`, SHA-256 verified, never committed.
 3. **B2 M0 spike:** SAM 3.1 on a real 2K EXR shot (ELOT0191 model frames are 2048x1152). Write `docs/sam3_api_notes.md` (exact upstream request names, mask and logits shapes), record fps and peak VRAM.
-4. **B3:** real `Sam31Adapter` in `src/sam3roto/engine/sam3_adapter.py` (currently a stub raising `NotImplementedError`) behind the `SamAdapter` protocol; `-m gpu` tests. Store logits (PRD 8: float16, 1/4 res, zstd); this needs the user's OK for `zstandard` (BSD). Then switch the export coverage default to (a) logits (decision 0003 item 4).
+4. **B3:** real `Sam31Adapter` in `src/sam3roto/engine/sam3_adapter.py` (currently a stub raising `NotImplementedError`) behind the `SamAdapter` protocol; `-m gpu` tests. Store logits (PRD 8: float16, 1/4 res, zstd); `zstandard` (BSD) is approved: `uv add zstandard`. Then switch the export coverage default to (a) logits (decision 0003 item 4).
 5. **B4, the user's top priority:** run `solve_object` on real SAM masks from ELOT0191 and at least one more shot, and **revisit every item of decision 0002** (spline flow prediction, re-key) on real masks before freezing `tests/thresholds.toml`. The user considers spline stability critical to get right.
 6. **A10 (do it here, hosts are testable here):** `.rbj` writer, `schemas/rbj_v1.schema.json` (`jsonschema` approved: `uv add jsonschema`), Nuke importer `hosts/nuke/sam3roto_nuke` (test with `nuke -t`), Silhouette importer `hosts/silhouette/sam3roto_sfx` (Silhouette 2026 MCP server, offline mode). The user's priority is Nuke and Silhouette compatibility.
 7. **B6:** check every layer is pickable in Nuke's Cryptomatte gizmo, including a name whose hash needed the exponent fix (decision 0003 item 5).
@@ -40,7 +40,7 @@ Last updated: 2026-10-12, end of session 2 (last Linux session). **The next sess
 - `0001-engine-shutdown.md`: added `engine.shutdown` RPC (not in PRD 7). Adopted.
 - `0002-spline-flow-prediction.md`: signed off 2026-10-12. **Revisit on real masks in B4.**
 - `0003-export-semantics.md`: holdout = A * (1 - B); alpha gets holdouts, Cryptomatte gets holdouts + layer order; mask coverage until logits exist; manifest stores the pixel float's bits (deviates from the PRD's "raw hash" wording, approved by the user for Nuke compatibility); name freezing deferred to A11.
-- `dependencies.md`: `jsonschema` approved (add in A10). Not yet asked: `zstandard` for logits.
+- `dependencies.md`: `jsonschema` (add in A10) and `zstandard` (add in B3) approved.
 
 ## Known gaps and open issues
 

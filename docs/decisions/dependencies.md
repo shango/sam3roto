@@ -16,6 +16,7 @@ Runtime dependencies named in the PRD (sections 3, 4, 13). Any addition needs ap
 | torch 2.10.0+cu128 | engine (Windows only) | BSD-3 | PRD 3 |
 | triton-windows | engine (Windows only) | MIT | PRD 3 |
 | sam3 (pinned commit) | engine (Windows only) | SAM License | PRD 3 |
+| zstandard | store (mask logits, PRD 8) | BSD-3 | PRD 8; approved by the user 2026-10-12, add with `uv add zstandard` in B3 |
 | jsonschema | export (`.rbj` validation, A10) | MIT | PRD 10.3; approved by the user 2026-10-12, add with `uv add` when A10 starts |
 
 Dev only: pytest (MIT), ruff (MIT), pyright (MIT).
