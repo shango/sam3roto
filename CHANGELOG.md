@@ -10,9 +10,11 @@
 - `store`: versioned `masks.sqlite` (WAL, COCO RLE), job undo, cleanup.
 - Engine process with JSON-RPC transport, `SamAdapter` protocol, `FakeSamAdapter`, chunked propagation with anchors, in/out, cancel and OOM retry; model-frame JPEG cache; `sam3roto-cli`.
 - `engine.shutdown` RPC method (docs/decisions/0001).
+- `engine` extra on Windows: sam3 pinned to upstream commit `0570b3a` (SAM 3.1 multiplex), plus `einops` and `psutil` that sam3 imports without declaring. `docs/sam3_api_notes.md` records the request API and offline-loading rules.
 - `export`: Cryptomatte writer (MurmurHash3_x86_32 port, uint32_to_float32, manifest metadata, 6 FLOAT rank pairs, ZIP), holdouts and layer order, per-object HALF alpha, `export_manifest.json` v1, frame range and naming templates; `sam3roto-cli export`; `tools/decode_crypto.py` (FR-EXP-01/02/06/07, docs/decisions/0003).
 
 ### Fixed
+- `.gitignore` covers `/models/` (a local weights folder's LICENSE was not ignored).
 - `io.exr.write_exr` wrote FLOAT when every channel asked for the same format (OIIO ignores uniform `channelformats`). All-HALF files, including `write_rgb` and synthetic plates, are now really HALF.
 
 ### Changed

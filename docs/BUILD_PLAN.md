@@ -34,7 +34,7 @@ Rule: no code path on Linux may import `torch` or `sam3`. The engine runs on Lin
 
 | # | Work | PRD |
 | --- | --- | --- |
-| B1 | `uv sync --extra engine` with torch 2.10.0+cu128, triton-windows, sam3 pinned commit | 3, M0 |
+| B1 | `uv sync --extra engine` with torch 2.10.0+cu128, triton-windows, sam3 pinned commit (done 2026-10-12) | 3, M0 |
 | B2 | M0 spike: SAM 3.1 on a real 2K EXR shot; write `docs/sam3_api_notes.md`; record fps and peak VRAM | M0 |
 | B3 | Real `Sam31Adapter` behind `SamAdapter`; GPU tests (`-m gpu`) | 7, 14 |
 | B4 | Revisit decision 0002 (spline flow prediction, re-key) on real SAM masks, then freeze `tests/thresholds.toml` from real measurements | 9, 14 |
@@ -53,6 +53,7 @@ Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
 
+- 2026-10-12 (session 3, first Windows session, RTX A4500 20 GB, EPYC 7543P): CPU checks pass on Windows (188 + 2 xfail; NFR-05 10.0-18.1 fps per shape at 2K). B1 done on `m0-sam31-spike`: sam3 pinned to `0570b3a`, numpy 2 override, setuptools<81 (pkg_resources), einops + psutil approved. Weights moved to `%LOCALAPPDATA%\SAM3Roto\models` (SHA-256 in api notes). ELOT0191 project recreated at `plates/ELOT0191.s3r` (gain 0.9044). Blocked for B2: user is updating the NVIDIA driver (565.90 -> 572+). Open: SAM 3.1 has no predictor-level `add_mask`, so chunk seeding (PRD 7) needs a decision after the spike. Nuke, Silhouette and Inno Setup are not installed on this box.
 - 2026-10-12 (end of session 2, last Linux session): manifest switched to pixel-float bits for Nuke (user's call, decision 0003); `m4-export` merged to main; `jsonschema` approved. Next session on the Windows GPU box: see HANDOFF.md "First steps on the Windows box".
 - 2026-10-12 (session 2): A8 export on `m4-export`: Cryptomatte + alpha + manifest + CLI, decoder test within 1e-6; fixed write_exr uniform-format bug (HALF was written as FLOAT). 187 tests pass. Decision 0003. Next: A10 `.rbj` + importers.
 - 2026-10-12 (session 2): decision 0002 signed off by the user (revisit in B4 on real masks); `m5-splines` merged to main. Next: A8 export on `m4-export`.
