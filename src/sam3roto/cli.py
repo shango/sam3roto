@@ -2,6 +2,7 @@
 
 sam3roto-cli new "D:/sh010/plate.####.exr" D:/sh010/sh010.s3r
 sam3roto-cli segment D:/sh010/sh010.s3r --click 1001 812 433 --propagate both
+sam3roto-cli export D:/sh010/sh010.s3r
 """
 
 import argparse
@@ -12,6 +13,7 @@ from typing import Any
 
 from sam3roto.core.project import PROJECT_EXT, PlateInfo, Project
 from sam3roto.core.prompts import PromptLog
+from sam3roto.export.shot import ExportSettings, export_shot
 from sam3roto.io.exr import probe, read_rgb
 from sam3roto.io.model_input import compute_gain, sample_frame_indices
 from sam3roto.io.sequence import scan
@@ -172,12 +174,31 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--chunk-len", type=int, default=200)
     s.add_argument("--fake-gt", type=Path)
     s.add_argument("--fake-delay", type=float, default=0.0)
+    e = sub.add_parser("export", help="write Cryptomatte and alpha EXRs (PRD 10)")
+    e.add_argument("project", type=Path)
+    e.add_argument("--out", type=Path, help="default <project>/exports")
+    e.add_argument("--coverage", choices=("mask", "splines"), default="mask")
+    e.add_argument("--first", type=int)
+    e.add_argument("--last", type=int)
+    e.add_argument("--no-crypto", action="store_true")
+    e.add_argument("--no-alpha", action="store_true")
     a = ap.parse_args(argv)
     if a.cmd == "new":
         if a.project.suffix != PROJECT_EXT:
             ap.error(f"project folder must end in {PROJECT_EXT}")
         p = create_project(a.pattern, a.project, a.rgb, a.hold_missing, a.long_edge)
         print(f"created {a.project}: {p.plate.first}-{p.plate.last}, gain {p.color.gain:.4f}")
+        return 0
+    if a.cmd == "export":
+        st = ExportSettings(
+            crypto=not a.no_crypto,
+            alpha=not a.no_alpha,
+            coverage=a.coverage,
+            first=a.first,
+            last=a.last,
+            out_dir=a.out,
+        )
+        print(f"wrote {export_shot(a.project, st)}")
         return 0
     return segment(a)
 

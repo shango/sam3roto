@@ -18,6 +18,16 @@ def test_rgb_roundtrip_half(tmp_path: Path) -> None:
     np.testing.assert_allclose(out, rgb.astype(np.float16), rtol=1e-3)
 
 
+@pytest.mark.parametrize("fmt", ["half", "float"])
+def test_uniform_channel_format_is_written(tmp_path: Path, fmt: str) -> None:
+    """All channels the same format: the file stores that format (alpha is HALF, PRD 10.2)."""
+    a = np.zeros((2, 3), np.float32)
+    win = (0, 0, 2, 1)
+    write_exr(tmp_path / "u.exr", ExrChannels({"A": a}, {"A": fmt}), win, win)
+    spec = oiio.ImageInput.open(str(tmp_path / "u.exr")).spec()
+    assert str(spec.format) == fmt
+
+
 def test_per_channel_formats_and_windows(tmp_path: Path) -> None:
     p = tmp_path / "b.exr"
     a = np.full((4, 6), 1.0 / 3.0, dtype=np.float32)

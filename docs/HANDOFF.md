@@ -7,9 +7,9 @@ Last updated: 2026-10-12, session 2. Read this first, then `docs/BUILD_PLAN.md` 
 | Item | Value |
 | --- | --- |
 | Repo | `/home/sgold/dev/repos/pproto` (local folder name), remote `github.com/shango/sam3roto` (private) |
-| Branches | `main` has M0 + M1 CPU subsets merged. `m5-splines` merged to `main` (CPU subset; real-shot exit criteria wait for Phase B) |
+| Branches | `main` has M0 + M1 CPU subsets merged. `m5-splines` merged to `main` (CPU subset; real-shot exit criteria wait for Phase B). `m4-export` active (A8 done, not merged) |
 | CI | GitHub Actions on `windows-latest`: ruff, pyright, pytest. Green on `main` |
-| Tests | 168 passed + 2 strict xfails (known gaps), about 2 min locally; `-m slow` adds the NFR-05 2K throughput test |
+| Tests | 187 passed + 2 strict xfails (known gaps), about 2 min locally; `-m slow` adds the NFR-05 2K throughput test |
 | Machine now | Linux/WSL2, no GPU (Phase A). Windows GPU box later (Phase B) |
 | Test plate | `plates/ELOT0191_pl01_raw_4K_v01/` (git-ignored): UHD 3840x2160, half, DWAA, frames 1001-1240, linear sRGB (confirmed by user), person in a car. Project at `plates/ELOT0191.s3r` |
 
@@ -21,7 +21,8 @@ Last updated: 2026-10-12, session 2. Read this first, then `docs/BUILD_PLAN.md` 
 - **A4/A5 core + store:** project.json model, prompts.jsonl, masks.sqlite (WAL, versioned, job undo).
 - **A6 EXR I/O + sequences** (OIIO), multi-part RGB source selection.
 - **A7 engine:** JSON-RPC over `multiprocessing.connection` (AF_PIPE on Windows, AF_UNIX on Linux), `SamAdapter` protocol, `FakeSamAdapter`, anchors, in/out, cancel, chunking with overlap, OOM retry, `sam3roto-cli`. NFR-08 kill test passes on Linux and Windows CI.
-- **A9 splines, mostly done** (`src/sam3roto/splines/`, branch `m5-splines`):
+- **A8 export** (`src/sam3roto/export/`, branch `m4-export`): `murmur.py`, `cryptomatte.py` (holdouts, layer order, rank packing, metadata, frame writer), `alpha.py`, `shot.py` (`export_shot` + `export_manifest.json`), `sam3roto-cli export`, `tools/decode_crypto.py`. Open choices recorded in `docs/decisions/0003-export-semantics.md`. Remaining for M4 exit: Nuke gizmo pick check (B6), export dialog (A11), coverage source (a) logits (B3), name freezing (A11).
+- **A9 splines, done** (`src/sam3roto/splines/`, branch `m5-splines`):
   - `cleanup.py`: stage 1
   - `contours.py`: stage 2, contour tracks
   - `fit.py`: stage 3, Schneider fit + corners
@@ -50,13 +51,12 @@ Last updated: 2026-10-12, session 2. Read this first, then `docs/BUILD_PLAN.md` 
 
 ## Next steps (suggested order)
 
-1. **Finish A9:**
-   - run `solve_object` on real masks from the plate. This needs masks; with no GPU, use `FakeSamAdapter` flood fill or hand-made masks.
-2. **A8 export:** Cryptomatte writer (MurmurHash3 port, uint32_to_float32, manifest, FLOAT/ZIP, rank pairs, holdouts, layer order) + pure-Python decoder test; per-object alpha; `export_manifest.json`. Use `io/exr.write_exr`, which handles per-channel formats. Note: OpenEXR stores channels sorted by name.
-3. **A10:** `.rbj` writer + `schemas/rbj_v1.schema.json` (adding `jsonschema` needs user approval), Nuke and Silhouette importers (untestable on Linux, test in B6).
-4. **A11:** PySide6 UI shell against the fake engine (offscreen Qt tests).
-5. **A12:** installer drafts.
-6. **Phase B on Windows:**
+1. **Merge `m4-export`** once the user has reviewed decision 0003.
+2. **A10:** `.rbj` writer + `schemas/rbj_v1.schema.json` (adding `jsonschema` needs user approval), Nuke and Silhouette importers (untestable on Linux, test in B6).
+3. **A11:** PySide6 UI shell against the fake engine (offscreen Qt tests).
+4. **A12:** installer drafts.
+5. **Phase B on Windows:**
+   - run `solve_object` on real SAM masks from the ELOT0191 plate (user chose to wait for the GPU box rather than hand-made masks), then revisit decision 0002
    - `uv sync --extra engine` (verify triton-windows 3.6 pairs with torch 2.10)
    - the user requests gated access to `facebook/sam3.1` on Hugging Face now; download on the Windows box
    - M0 spike + `docs/sam3_api_notes.md`, real `Sam31Adapter` (currently a stub raising NotImplementedError), GPU tests, then freeze thresholds on real shots

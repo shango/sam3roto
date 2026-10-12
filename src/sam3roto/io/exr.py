@@ -142,9 +142,13 @@ def write_exr(
         if a.shape != (h, w):
             raise ValueError(f"channel {n} shape {a.shape} != data window {(h, w)}")
     fmts = [channels.formats.get(n, "half") for n in names]
-    spec = oiio.ImageSpec(w, h, len(names), "float")
+    # OIIO ignores `channelformats` when they are all equal, so a uniform format must be the
+    # spec's own format.
+    uniform = len(set(fmts)) == 1
+    spec = oiio.ImageSpec(w, h, len(names), fmts[0] if uniform else "float")
     spec.channelnames = tuple(names)
-    spec.channelformats = tuple(oiio.TypeDesc(f) for f in fmts)
+    if not uniform:
+        spec.channelformats = tuple(oiio.TypeDesc(f) for f in fmts)
     spec.x, spec.y = x0, y0
     fx0, fy0, fx1, fy1 = display_window
     spec.full_x, spec.full_y = fx0, fy0

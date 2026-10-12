@@ -24,7 +24,7 @@ Rule: no code path on Linux may import `torch` or `sam3`. The engine runs on Lin
 | A5 | `store`: `masks.sqlite` (WAL), RLE encode/decode, versioning, job undo, cleanup | 8 | done |
 | A6 | EXR read/write via OIIO, sequence pattern detection, gaps (FR-PRJ-01/02/03) | 5, 6 | done (model-frame JPEG writer moves to A7) |
 | A7 | `rpc` schemas (pydantic) + transport over `multiprocessing.connection`; engine process with `FakeSamAdapter`; anchors, in/out, cancel, chunking logic; CLI client | 7 | done (real adapter in B3) |
-| A8 | `export`: Cryptomatte writer (MurmurHash3 port, float conversion, manifest), decoder test, alpha writer, manifest sidecar | 10.1, 10.2 | todo |
+| A8 | `export`: Cryptomatte writer (MurmurHash3 port, float conversion, manifest), decoder test, alpha writer, manifest sidecar | 10.1, 10.2 | done on `m4-export` (Nuke gizmo pick check in B6; export dialog with A11) |
 | A9 | `splines` M5 pipeline on synthetic shots: cleanup, contours, key fit, flow, solver, normal snap, re-key, smoothing, RDP, metrics; stability tests; provisional thresholds | 9, 14 | done, merged (CPU subset; real-shot exit and 0002 revisit in B4) |
 | A10 | `.rbj` writer + JSON schema + validation; Nuke and Silhouette importer code (untested in host) | 10.3-10.5 | todo |
 | A11 | PySide6 UI shell against the fake engine (offscreen Qt tests) | 11 | todo |
@@ -53,6 +53,7 @@ Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
 
+- 2026-10-12 (session 2): A8 export on `m4-export`: Cryptomatte + alpha + manifest + CLI, decoder test within 1e-6; fixed write_exr uniform-format bug (HALF was written as FLOAT). 187 tests pass. Decision 0003. Next: A10 `.rbj` + importers.
 - 2026-10-12 (session 2): decision 0002 signed off by the user (revisit in B4 on real masks); `m5-splines` merged to main. Next: A8 export on `m4-export`.
 - 2026-10-12 (session 2): A9 2K perf on `m5-splines`: bbox-cropped distance fields, contours and IoU (exact). 2048x1080: 0.9 -> 13-21 fps per 32-pt shape, NFR-05 met on the WSL box (slow test). 168 tests pass. Next: real-mask run, then merge after decision 0002 sign-off, then A8.
 - 2026-10-12 (end of session 1): A9 stages 1-6 + pipeline + storage + stability tests done on `m5-splines` (pushed, not merged; needs decision 0002 sign-off). 162 tests pass, 2 strict xfails = known gaps. Next: real-mask run, 2K perf, then A8 export.
