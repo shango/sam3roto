@@ -1,0 +1,72 @@
+"""`SamAdapter`: the only code that talks to sam3 (PRD 7).
+
+Coordinates in and out are model-frame pixels. Frame arguments are session indices
+(0-based within the folder passed to `open`); the engine maps plate frames to indices.
+SAM integer object IDs are the adapter's business; the engine uses app IDs (`obj_0001`).
+"""
+
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, Protocol
+
+import numpy as np
+
+Direction = Literal["fwd", "bwd"]
+
+
+@dataclass
+class MaskResult:
+    obj: str
+    mask: np.ndarray  # (H, W) bool, model-frame resolution
+    logits: np.ndarray | None = None
+    score: float | None = None
+
+
+@dataclass
+class FrameMasks:
+    frame: int  # session index
+    masks: list[MaskResult]
+
+
+class AdapterOOM(RuntimeError):
+    """CUDA out of memory inside the adapter. The engine frees the session and retries."""
+
+
+class SamAdapter(Protocol):
+    def open(self, frames_dir: Path, frame_count: int) -> None: ...
+
+    def add_points(
+        self, frame: int, obj: str, pts: list[tuple[float, float]], labels: list[int]
+    ) -> MaskResult:
+        """Replace `obj`'s point prompts on `frame` with `pts` (1 = positive, 0 = negative)."""
+        ...
+
+    def add_box(self, frame: int, obj: str, box: tuple[float, float, float, float]) -> MaskResult:
+        """Box prompt as (x0, y0, x1, y1)."""
+        ...
+
+    def add_concept(self, frame: int, text: str, score_threshold: float) -> list[MaskResult]:
+        """One result per detected instance. `MaskResult.obj` is an adapter-chosen key the
+        engine re-maps to new app IDs via `rename_object`."""
+        ...
+
+    def rename_object(self, old: str, new: str) -> None: ...
+
+    def add_mask(self, frame: int, obj: str, mask: np.ndarray) -> None:
+        """Seed `obj` with a mask, used to start a chunk window."""
+        ...
+
+    def propagate(
+        self, start: int, end: int, direction: Direction, objs: list[str] | None
+    ) -> Iterator[FrameMasks]:
+        """Yield masks frame by frame from `start` towards `end` (inclusive)."""
+        ...
+
+    def remove_object(self, obj: str) -> None: ...
+
+    def close(self) -> None: ...
+
+    def info(self) -> dict[str, object]:
+        """Model version, GPU name, VRAM used/total for `engine.status`."""
+        ...

@@ -1,0 +1,186 @@
+"""Command-line client (M1): create a project and drive the engine without the UI.
+
+sam3roto-cli new "D:/sh010/plate.####.exr" D:/sh010/sh010.s3r
+sam3roto-cli segment D:/sh010/sh010.s3r --click 1001 812 433 --propagate both
+"""
+
+import argparse
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+from sam3roto.core.project import PROJECT_EXT, PlateInfo, Project
+from sam3roto.core.prompts import PromptLog
+from sam3roto.io.exr import probe, read_rgb
+from sam3roto.io.model_input import compute_gain, sample_frame_indices
+from sam3roto.io.sequence import scan
+from sam3roto.rpc.client import spawn_engine
+
+
+def create_project(
+    pattern: str,
+    folder: Path,
+    rgb_source: str = "R,G,B",
+    hold_missing: bool = False,
+    long_edge: int = 2048,
+) -> Project:
+    """FR-PRJ-01/02: scan the plate, read metadata, compute the shot-wide gain."""
+    seq = scan(pattern, allow_gaps=hold_missing)
+    info = probe(seq.path(seq.first)).first
+    x0, y0, x1, y1 = info.display_window
+    plate = PlateInfo(
+        pattern=pattern,
+        first=seq.first,
+        last=seq.last,
+        width=x1 - x0 + 1,
+        height=y1 - y0 + 1,
+        pixel_aspect=info.pixel_aspect,
+        data_window=list(info.data_window),
+        display_window=list(info.display_window),
+        rgb_source=rgb_source,
+        hold_missing=hold_missing,
+    )
+    proj = Project(plate)
+    proj.color.long_edge = long_edge
+    frames = list(range(seq.first, seq.last + 1))
+    samples = [
+        read_rgb(seq.resolve(frames[i], hold_missing), rgb_source)
+        for i in sample_frame_indices(len(frames))
+    ]
+    proj.color.gain = compute_gain(samples, proj.color.w, proj.color.ev)
+    proj.save(folder)
+    (folder / "prompts.jsonl").touch()
+    return proj
+
+
+def _engine_args(a: argparse.Namespace) -> list[str]:
+    args = ["--adapter", a.adapter, "--chunk-len", str(a.chunk_len)]
+    if a.fake_gt:
+        args += ["--fake-gt", str(a.fake_gt)]
+    if a.fake_delay:
+        args += ["--fake-delay", str(a.fake_delay)]
+    return args
+
+
+def segment(a: argparse.Namespace) -> int:
+    folder: Path = a.project
+    proj = Project.load(folder)
+    log = PromptLog(folder / "prompts.jsonl")
+    done = threading.Event()
+    state: dict[str, Any] = {"frames": 0}
+
+    def on_notify(method: str, p: dict[str, Any]) -> None:
+        if method == "mask_ready":
+            state["frames"] += 1
+        elif (
+            method == "progress"
+            and a.cancel_after
+            and p["job"] != "build_frames"
+            and p["done"] >= a.cancel_after
+        ):
+            if not state.get("cancel_sent"):
+                state["cancel_sent"] = True
+                threading.Thread(
+                    target=lambda: eng.client.call("cancel", {"job": p["job"]})
+                ).start()
+        elif method == "job_done":
+            state["job_done"] = p
+            done.set()
+        elif method == "objects_added":
+            for o in p["objs"]:
+                print(f"new object {o['id']} {o['name']}")
+
+    eng = spawn_engine(on_notify, _engine_args(a))
+    try:
+        opened = eng.client.call("session.open", {"project": str(folder)})
+        print(f"session: {opened['frame_count']} frames, model size {opened['model_size']}")
+        obj = a.obj
+        if (a.click or a.box) and obj is None:
+            obj = proj.add_object().id
+            proj.save(folder)
+        clicks: dict[int, list[tuple[float, float, int]]] = {}
+        for frame, x, y in a.click or []:
+            clicks.setdefault(int(frame), []).append((x, y, 1))
+            log.append(int(frame), obj, "pos_click", {"x": x, "y": y})
+        for frame, x, y in a.neg or []:
+            clicks.setdefault(int(frame), []).append((x, y, 0))
+            log.append(int(frame), obj, "neg_click", {"x": x, "y": y})
+        for frame, pts in clicks.items():
+            r = eng.client.call(
+                "prompt.points",
+                {
+                    "frame": frame,
+                    "obj": obj,
+                    "points": [p[:2] for p in pts],
+                    "labels": [p[2] for p in pts],
+                },
+            )
+            print(f"prompt {obj} @ {frame}: version {r['version']}")
+        if a.box:
+            frame, *box = a.box
+            log.append(int(frame), obj, "box", {"box": box})
+            eng.client.call("prompt.box", {"frame": int(frame), "obj": obj, "box": box})
+        if a.concept:
+            frame, text = a.concept
+            r = eng.client.call("prompt.concept", {"frame": int(frame), "text": text})
+            proj = Project.load(folder)
+            for o in r["objs"]:
+                new = proj.add_object(o["name"])
+                assert new.id == o["id"], (new.id, o["id"])
+                log.append(int(frame), o["id"], "concept", {"text": text})
+            proj.save(folder)
+        if a.propagate:
+            start = a.start if a.start is not None else proj.plate.first
+            r = eng.client.call("propagate", {"start": start, "direction": a.propagate})
+            print(f"propagate job {r['job']}")
+            done.wait()
+            jd = state["job_done"]
+            print(f"job {jd['status']}: {state['frames']} frames written")
+            if jd["status"] == "failed":
+                print(jd["error"], file=sys.stderr)
+                return 1
+        return 0
+    finally:
+        eng.stop()
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="sam3roto-cli",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    n = sub.add_parser("new", help="create a project from an EXR sequence")
+    n.add_argument("pattern")
+    n.add_argument("project", type=Path)
+    n.add_argument("--rgb", default="R,G,B")
+    n.add_argument("--hold-missing", action="store_true")
+    n.add_argument("--long-edge", type=int, default=2048)
+    s = sub.add_parser("segment", help="prompt and propagate through the engine")
+    s.add_argument("project", type=Path)
+    s.add_argument("--obj")
+    s.add_argument("--click", nargs=3, type=float, action="append", metavar=("F", "X", "Y"))
+    s.add_argument("--neg", nargs=3, type=float, action="append", metavar=("F", "X", "Y"))
+    s.add_argument("--box", nargs=5, type=float, metavar=("F", "X0", "Y0", "X1", "Y1"))
+    s.add_argument("--concept", nargs=2, metavar=("F", "TEXT"))
+    s.add_argument("--propagate", choices=("fwd", "bwd", "both"))
+    s.add_argument("--start", type=int)
+    s.add_argument("--cancel-after", type=int, help="cancel after N frames (testing)")
+    s.add_argument("--adapter", choices=("sam3", "fake"), default="sam3")
+    s.add_argument("--chunk-len", type=int, default=200)
+    s.add_argument("--fake-gt", type=Path)
+    s.add_argument("--fake-delay", type=float, default=0.0)
+    a = ap.parse_args(argv)
+    if a.cmd == "new":
+        if a.project.suffix != PROJECT_EXT:
+            ap.error(f"project folder must end in {PROJECT_EXT}")
+        p = create_project(a.pattern, a.project, a.rgb, a.hold_missing, a.long_edge)
+        print(f"created {a.project}: {p.plate.first}-{p.plate.last}, gain {p.color.gain:.4f}")
+        return 0
+    return segment(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

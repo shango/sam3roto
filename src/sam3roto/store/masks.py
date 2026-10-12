@@ -1,0 +1,192 @@
+"""`masks.sqlite`: per-object, per-frame, versioned masks (PRD 8).
+
+The engine is the only writer. Readers (UI) open their own connection; WAL mode lets them
+read while the engine writes. Every write belongs to a job, so undoing a prompt or a
+propagation deletes exactly the versions that job wrote.
+"""
+
+import json
+import sqlite3
+import uuid
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from sam3roto.store import rle
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS masks (
+  obj TEXT NOT NULL,
+  frame INTEGER NOT NULL,
+  version INTEGER NOT NULL,
+  rle BLOB NOT NULL,
+  logits BLOB,
+  h INTEGER NOT NULL, w INTEGER NOT NULL,
+  area INTEGER NOT NULL, score REAL,
+  source TEXT NOT NULL,
+  job TEXT, stale INTEGER DEFAULT 0,
+  PRIMARY KEY (obj, frame, version)
+);
+CREATE TABLE IF NOT EXISTS jobs (
+  id TEXT PRIMARY KEY, kind TEXT, started TEXT, finished TEXT, status TEXT, params TEXT
+);
+CREATE INDEX IF NOT EXISTS masks_job ON masks(job);
+"""
+SOURCES = ("prompt", "propagate", "merge", "split")
+
+
+@dataclass(frozen=True)
+class MaskRecord:
+    obj: str
+    frame: int
+    version: int
+    mask: np.ndarray
+    score: float | None
+    source: str
+    job: str | None
+    stale: bool
+
+
+def _now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+class MaskStore:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        # One thread at a time (engine worker, then main thread on close); sqlite is serialized.
+        self.db = sqlite3.connect(path, timeout=30.0, isolation_level=None, check_same_thread=False)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
+        self.db.executescript(SCHEMA)
+
+    def close(self) -> None:
+        self.db.close()
+
+    # Jobs -----------------------------------------------------------------
+
+    def start_job(self, kind: str, params: Mapping[str, Any] | None = None) -> str:
+        job = uuid.uuid4().hex[:12]
+        self.db.execute(
+            "INSERT INTO jobs VALUES (?, ?, ?, NULL, 'running', ?)",
+            (job, kind, _now(), json.dumps(params or {})),
+        )
+        return job
+
+    def finish_job(self, job: str, status: str) -> None:
+        self.db.execute(
+            "UPDATE jobs SET finished = ?, status = ? WHERE id = ?", (_now(), status, job)
+        )
+
+    def job_status(self, job: str) -> str | None:
+        row = self.db.execute("SELECT status FROM jobs WHERE id = ?", (job,)).fetchone()
+        return row[0] if row else None
+
+    def undo_job(self, job: str) -> int:
+        """Delete every mask version `job` wrote. Returns the number of rows removed."""
+        with self.db:
+            self.db.execute("BEGIN")
+            n = self.db.execute("DELETE FROM masks WHERE job = ?", (job,)).rowcount
+            self.db.execute("UPDATE jobs SET status = 'undone' WHERE id = ?", (job,))
+        return n
+
+    # Writes ---------------------------------------------------------------
+
+    def put_frame(
+        self,
+        frame: int,
+        masks: Mapping[str, np.ndarray],
+        source: str,
+        job: str,
+        scores: Mapping[str, float] | None = None,
+    ) -> dict[str, int]:
+        """Write every object's mask for one frame in one transaction. Returns versions."""
+        if source not in SOURCES:
+            raise ValueError(f"unknown source {source!r}")
+        versions: dict[str, int] = {}
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            for obj, m in masks.items():
+                (cur,) = self.db.execute(
+                    "SELECT COALESCE(MAX(version), 0) FROM masks WHERE obj = ? AND frame = ?",
+                    (obj, frame),
+                ).fetchone()
+                h, w = m.shape
+                self.db.execute(
+                    "INSERT INTO masks (obj, frame, version, rle, h, w, area, score, source, job)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        obj,
+                        frame,
+                        cur + 1,
+                        rle.encode(m),
+                        h,
+                        w,
+                        int(np.count_nonzero(m)),
+                        (scores or {}).get(obj),
+                        source,
+                        job,
+                    ),
+                )
+                versions[obj] = cur + 1
+        return versions
+
+    def mark_stale(self) -> None:
+        """Flag all masks stale after a model-input transform change (FR-COL-02)."""
+        self.db.execute("UPDATE masks SET stale = 1")
+
+    def cleanup(self, keep: int = 3) -> int:
+        """Keep only the last `keep` versions per (obj, frame)."""
+        return self.db.execute(
+            "DELETE FROM masks WHERE version <= "
+            "(SELECT MAX(version) FROM masks m2 WHERE m2.obj = masks.obj"
+            " AND m2.frame = masks.frame) - ?",
+            (keep,),
+        ).rowcount
+
+    def rename_object(self, old: str, new: str) -> None:
+        self.db.execute("UPDATE masks SET obj = ? WHERE obj = ?", (new, old))
+
+    def delete_object(self, obj: str) -> None:
+        self.db.execute("DELETE FROM masks WHERE obj = ?", (obj,))
+
+    # Reads ----------------------------------------------------------------
+
+    def get(self, obj: str, frame: int) -> MaskRecord | None:
+        """Current (highest) version for (obj, frame)."""
+        row = self.db.execute(
+            "SELECT version, rle, h, w, score, source, job, stale FROM masks"
+            " WHERE obj = ? AND frame = ? ORDER BY version DESC LIMIT 1",
+            (obj, frame),
+        ).fetchone()
+        if row is None:
+            return None
+        version, counts, h, w, score, source, job, stale = row
+        return MaskRecord(
+            obj, frame, version, rle.decode(counts, h, w), score, source, job, bool(stale)
+        )
+
+    def frames(self, obj: str) -> list[int]:
+        rows = self.db.execute(
+            "SELECT DISTINCT frame FROM masks WHERE obj = ? ORDER BY frame", (obj,)
+        )
+        return [r[0] for r in rows]
+
+    def objects(self) -> list[str]:
+        return [r[0] for r in self.db.execute("SELECT DISTINCT obj FROM masks ORDER BY obj")]
+
+    def current_versions(self, objs: Iterable[str] | None = None) -> dict[str, dict[int, int]]:
+        """{obj: {frame: version}} for the export manifest."""
+        out: dict[str, dict[int, int]] = {}
+        for obj, frame, v in self.db.execute(
+            "SELECT obj, frame, MAX(version) FROM masks GROUP BY obj, frame"
+        ):
+            out.setdefault(obj, {})[frame] = v
+        if objs is not None:
+            keep = set(objs)
+            out = {k: v for k, v in out.items() if k in keep}
+        return out
