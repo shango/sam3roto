@@ -19,7 +19,7 @@ def smooth(shapes: np.ndarray, skip: Iterable[int] = ()) -> np.ndarray:
     """
     if len(shapes) < WINDOW:
         return shapes.copy()
-    out = savgol_filter(shapes, WINDOW, ORDER, axis=0, mode="interp")
+    out = np.asarray(savgol_filter(shapes, WINDOW, ORDER, axis=0, mode="interp"))
     for t in skip:
         if 0 <= t < len(shapes):
             out[t] = shapes[t]
