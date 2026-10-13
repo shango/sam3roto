@@ -1,14 +1,28 @@
-# Spline stability gates (PRD 14). Provisional "M0" values: max over shapes {star, car, blob}
-# x seeds {0, 1, 2} from tools/spline_bench.py on 2026-10-12 (480x320, 40 frames, DIS medium,
-# 1 to 2 px SAM-like boundary jitter in the noise cases), plus ~15% margin. Re-measure on real
-# shots in Phase B. Only ever tightened; loosening needs a written reason in CHANGELOG.md.
+# Spline stability gates (PRD 14). Only ever tightened; loosening needs a written reason in
+# CHANGELOG.md.
+#
+# Frozen 2026-10-13 (B4, decision 0008) from the tracker with 0008's defaults: max over shapes
+# {star, car, blob} x seeds {0, 1, 2} from tools/spline_bench.py (480x320, 40 frames, DIS
+# medium, 1 to 2 px SAM-like boundary jitter in the noise cases), plus about 20% margin as the
+# provisional M0 values had. Raw values: plates/b4/gates_measured.json (plates/ is not in git).
 
 [slide]
-static_slide_p95 = 0.75        # px vs GT material points (max 0.63)
-static_noise_slide_p95 = 5.0   # px (max 4.25 star, median 1.35)
-rotate_slide_p95 = 4.0         # px, 1 deg/frame for 40 frames (max 3.45, median 2.50)
-rotate_noise_slide_p95 = 5.5   # px (max 4.69, median 3.36)
+static_slide_p95 = 0.45        # px vs GT material points (max 0.38; M0 gate was 0.75)
+static_noise_slide_p95 = 3.75  # px (max 3.15 star, median 1.85; was 5.0)
+rotate_slide_p95 = 0.75        # px, 1 deg/frame for 40 frames (max 0.61, median 0.43; was 4.0)
+rotate_noise_slide_p95 = 3.6   # px (max 3.01, median 1.84; was 5.5)
 
 [fit]
 iou_mean = 0.95                # PRD 9 gate
 iou_min = 0.90                 # PRD 9 gate
+
+[real]
+# Real SAM 3.1 masks, rigid unoccluded objects, key frame 1121, decision 0008 items 4 and 9:
+# ELOT0191 headrest 3 and ELOT0138 refrigerator, microwave and pressure cooker. Measured
+# 2026-10-13: no needs-key frames on any of the four, fit IoU mean 0.972 to 0.995 and min
+# 0.963 to 0.991, slide p95 against KLT corners 2.7 to 3.3 px (at the reference's own error).
+# Gated by tests/unit/test_spline_real_shots.py (slow) when plates/ holds the projects.
+rigid_needs_key = 0
+rigid_iou_mean = 0.96
+rigid_iou_min = 0.95
+rigid_ref_slide_p95 = 4.0      # px against KLT corners

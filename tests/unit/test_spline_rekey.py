@@ -102,7 +102,7 @@ def test_ordered_projection_keeps_point_order() -> None:
     pts[5] = contour[idx0[8]] + 0.5  # nearest sample now lies three points further on
     idx = ordered_projection(pts, contour)
     assert idx is not None
-    steps =(np.roll(idx, -1) - idx) % len(contour)
+    steps = (np.roll(idx, -1) - idx) % len(contour)
     assert steps.sum() == len(contour) and steps.min() >= 3  # one turn, in order
     keep = [i for i in range(16) if i != 5]
     np.testing.assert_array_equal(idx[keep], idx0[keep])  # the others stay where they were
