@@ -108,6 +108,20 @@ Re-keys every 20 frames lift the mean fit and remove 61 of the 204 flags, but th
 
 Outside the blends the re-keys do what they should (0.934 / 0.853 without them). **Proposed (stage 5):** when a re-key falls back to a full refit, do not blend into it (a clean cut at the re-key frame instead of shapes that cut across the object); and, before falling back, let the identity-preserving refit slide each point a bounded distance along the new outline so the fallback becomes rare. Both are re-key behaviour from decision 0002, so they wait for approval (item 5 below). The drift-guard flags right after re-keys in the first 60 frames (1003, 1022, 1042) fall inside these blends too.
 
+**As built (approval 5, 2026-10-13).** The 12 refits were saved (`plates/b4/person_rekey20_dump/`) and studied offline. Two causes, neither of them the outline really changing:
+
+- **Nearest samples out of order.** At 8 of the 12 re-keys a point's nearest contour sample lay out of sequence (a point of a moved arm lands on the body edge), so no handles could be fitted and the identity refit missed by 73 to 320 px. Points now project onto the outline in order, by dynamic programming over the contour samples (`rekey.ordered_projection`, a concave cost so a point that cannot keep its place takes the move instead of dragging its neighbours).
+- **An absolute 4 px test that no 32-point fit meets.** Even a full refit of the person misses by 8.3 to 28.1 px, so every re-key fell back, including 1161, where the identity refit was as good (13.9 vs 13.3 px, IoU 0.995 vs 0.994). The identity refit is now kept unless it misses by more than 4x fit_tol **and** by more than twice the full refit's miss (`FALLBACK_RATIO`).
+- **The bounded slide was tried and not adopted.** Two versions (every point within 25% of its gap; only the ends of segments over 4 px, within 40%) left the error unchanged or higher while moving points. The misses come from whole features between two anchors (a hand), which no slide can follow with a fixed point count.
+- **No blend into a re-laid re-key**, as approved (`RekeyResult.relaid` lists them).
+
+| Person, re-key every 20 frames (12 re-keys) | Identity kept | Fit IoU mean | Fit IoU min | Worst frames |
+| --- | --- | --- | --- | --- |
+| Before | 0 of 12 | 0.957 | 0.757 | all in blends that cut across the body |
+| As built | 3 of 12 (1001, 1161, 1240; points move a median 2 to 3 px) | **0.966** | **0.792** | ends of drifted 20-frame stretches just before a re-key, flagged by the drift guard |
+
+The blends that remain (identity kept) are clean: IoU mean 0.985, min 0.954. At the 9 re-laid re-keys the points jump in one frame instead of over 5 (second difference p95 56.7 to 200.8 px). That is the cost of a clean cut, and why the person workflow stays one object per body part (approval 3).
+
 What the overlays show: head and shoulders stay on the SAM edge over the whole shot. A hand that moves away from the body has no points of its own (it lay against the body at the key frame), so the spline cuts straight across it (frame 1180). 120 frames from the key (frame 1001) the person has turned and swung an arm wide, and the shape lags behind. Fixes 1 and 2 are what lift the fit; proposals 3 and 4 help a little (needs key 234 to 204) and do no harm on a non-rigid shape. Neither slide reference works on the person (KLT measures 21% of the points and its own normal error is 59 px), so the person is judged by fit IoU, the drift guard and the overlays.
 
 SAM also opens short-lived gaps between arm and body. Stage 2 makes each a subtract shape, as PRD 9 specifies: 9 on this shot, 5 of them lasting one or two frames.
@@ -141,7 +155,7 @@ Not frozen yet: the real-shot numbers above come from one shot, and the M5 exit 
 
 ## Approvals (all given by the project owner, 2026-10-13)
 
-Done on approval: items 3 and 4 are the defaults (`TrackSettings`); every spline test passes and the NFR-05 bench stays at 13.3 to 17.9 frames/s at 2K. The follow-ups (approvals 2, 4 and 5) are B4 work items in `docs/BUILD_PLAN.md`.
+Done on approval: items 3 and 4 are the defaults (`TrackSettings`); every spline test passes and the NFR-05 bench stays at 13.3 to 17.9 frames/s at 2K. Approval 5 is built (item 5, "As built"). The other follow-ups (approvals 2 and 4) are B4 work items in `docs/BUILD_PLAN.md`.
 
 1. Make items 3 and 4 the defaults (`TrackSettings.local_normal_only`, `TrackSettings.silhouette_prior`), replacing decision 0002 items "edge-gated local flow" (tangential part) and "affine motion prior" (as the only source of the shape's motion).
 2. Follow-up for item 6: temporal logits smoothing in stage 1, measured on ELOT0191 and the second shot.

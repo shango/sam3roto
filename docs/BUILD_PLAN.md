@@ -41,7 +41,7 @@ Rule: no code path on Linux may import `torch` or `sam3`. The engine runs on Lin
 | B2 | M0 spike: SAM 3.1 on a real 2K EXR shot; write `docs/sam3_api_notes.md`; record fps and peak VRAM | M0 |
 | B3 | Real `Sam31Adapter` behind `SamAdapter`; GPU tests (`-m gpu`) (done 2026-10-13, decision 0007) | 7, 14 |
 | B3a | LTX-2.5 Alpha Gen spike (decision 0004, proposed): Alpha Gen on an ELOT0191 crop vs SAM 3.1 logits coverage; peak VRAM, time per 121-frame chunk, INT8 vs NVFP4, cached empty-prompt check, edge comparison in Nuke. **Needs an RTX 5090**, not the A4000. Build 0004 items 1 to 5 only if it wins | 2, 10.1, 0004 |
-| B4 | Revisit decision 0002 (spline flow prediction, re-key) on real SAM masks, then freeze `tests/thresholds.toml` from real measurements (ELOT0191 measured 2026-10-13, decision 0008 accepted; follow-ups: re-key fallback, temporal logits smoothing, band-limited fields; thresholds wait for the second real shot) | 9, 14 |
+| B4 | Revisit decision 0002 (spline flow prediction, re-key) on real SAM masks, then freeze `tests/thresholds.toml` from real measurements (ELOT0191 measured 2026-10-13, decision 0008 accepted; re-key fix built; follow-ups: temporal logits smoothing, band-limited fields; thresholds wait for the second real shot) | 9, 14 |
 | B5 | UI end-to-end with real engine, named pipes (`AF_PIPE`), preflight | M2, M3 |
 | B5a | Performance wiring (M9): real `engine.capabilities` / `configure` / `release_gpu`, GPU arbiter, Performance tab and HUD, benchmark, `perf/profiles/rtx_5090.toml` from M0 measurements | PERFORMANCE, M9 |
 | B6 | Nuke (`nuke -t`) and Silhouette (MCP) round-trip tests | M6 |
@@ -70,6 +70,8 @@ Per PRD 17.2: one branch per milestone, `m<N>-<topic>`, merged to `main` when it
 Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
+
+- 2026-10-13 (session 9, B4): 0008 approval 5 built: ordered projection and a relative fallback in the re-key refit, no blend into a re-laid re-key (person fit IoU min 0.757 to 0.792); the bounded slide was tried and not adopted. Owner sent ELOT0138 (1001-1240, frames 1082, 1085, 1086 missing) as the second real shot.
 
 - 2026-10-13 (session 9, B4): decision 0008 accepted by the owner (all five approvals); `local_normal_only` and `silhouette_prior` are the defaults (spline tests pass, 2K bench 13.3 to 17.9 frames/s). Owner chose the in-repo TOML writer for A13.
 
