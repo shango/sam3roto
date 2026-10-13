@@ -77,3 +77,17 @@ def test_init_state_takes_offload_state_flag() -> None:
     assert "offload_state_to_cpu" in params
     with pytest.raises(NotImplementedError):
         init_state(None, resource_path="unused", offload_state_to_cpu=True)
+
+
+def test_detector_window_fix_installed() -> None:
+    """Text propagation crashed on the window's last frame (B2); both detector paths wrapped."""
+    load_model_builder()
+    load_model_builder()  # idempotent: no double wrapping
+    from sam3.model.sam3_multiplex_detector import (  # pyright: ignore[reportMissingImports]
+        Sam3MultiplexDetector,
+    )
+
+    for name in ("forward_video_grounding_multigpu", "forward_video_grounding_batched_multigpu"):
+        method: Any = getattr(Sam3MultiplexDetector, name)
+        assert getattr(method, "_sam3roto_fixed", False)
+        assert not getattr(method.__wrapped__, "_sam3roto_fixed", False)

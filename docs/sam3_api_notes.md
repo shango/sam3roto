@@ -55,6 +55,7 @@ Coordinate conventions: the spike sends relative coordinates (the default, `rel_
 - **Ignored in 3.1:** `output_prob_thresh` (accepted, never read) and `force_tracker_propagation` (dropped by the predictor's signature check). Do not rely on either.
 - **`evict_cached_frame_outputs` does not reduce memory** (B2: 500 frames, 4 objects, same OOM point with and without). The growth is the tracker's per-frame state, not the output cache.
 - **The detector processes `batched_grounding_batch_size` frames at once** (builder hardcodes 16, `model_builder.py:1191`). Text and box propagation at 16 needed more than 17.4 GB on the A4500. It is a plain attribute on `predictor.model`, settable after build; see the detector batch table below.
+- **Builder kwargs are fixed.** `build_sam3_multiplex_video_predictor` takes only `checkpoint_path, bpe_path, max_num_objects, multiplex_count, use_fa3, use_rope_real, compile, warm_up, session_expiration_sec, default_output_prob_thresh, async_loading_frames`. Detector settings (`hotstart_delay=15`, `new_det_thresh=0.65`, `score_threshold_detection=0.4`, recondition interval) are hardcoded in `model_builder.py` around 1167-1199; PERFORMANCE PRF-R10 to R13 must set them as attributes after build (to verify in B3). PRF-R09 (`default_output_prob_thresh`) has no effect in 3.1.
 
 ## Open: chunk seeding on SAM 3.1
 
@@ -63,7 +64,7 @@ PRD 7 seeds each chunk window with `add_mask` from the previous window's last fr
 B2 results for the three candidates (window 100-239 of ELOT0191, 1 object, compared with the unchunked run):
 
 1. `add_new_masks` reached through `add_sam2_new_points`: fails an upstream assertion. Not usable without deeper patching.
-2. Seeding by points: 3 interior points (distance-transform maxima of the previous mask) give mean IoU 0.9993, worst frame 0.988 (the seed frame), 0.9996 at the window end. Reproduced in two runs. Seeding by the mask's box goes through the detector and needs a smaller detector batch (OOM at 16); an earlier run hit `assert pos_pred_mask.shape[0] == 1` (`sam3_multiplex_base.py:541`).
+2. Seeding by points: 3 interior points (distance-transform maxima of the previous mask) give mean IoU 0.9993, worst frame 0.988 (the seed frame), 0.9996 at the window end. Reproduced in two runs. Seeding by the mask's box goes through the detector and needs a smaller detector batch (OOM at 16); an earlier run hit `assert pos_pred_mask.shape[0] == 1` (`sam3_multiplex_base.py:541`), most likely the detector window bug (fix 5). A box prompt also resets the session, so boxes cannot seed several objects in one window. Not retested.
 3. No chunking: does not fit 500 frames with 4 objects on 20 GB (OOM near frame 360 at a 17.4 GB cap), with or without `evict_cached_frame_outputs`. `offload_state_to_cpu` does not exist in 3.1.
 
 Shots never exceed 500 frames (user, 2026-10-13). Decision 0006 (to write) proposes keeping chunking with point seeding; it needs sign-off before B3.
@@ -80,6 +81,7 @@ All in `sam3roto.engine.sam3_compat`, applied by `load_model_builder()`, covered
 2. **Flash-only attention.** `sam3/model/decoder.py:1062` wraps attention in `sdpa_kernel(SDPBackend.FLASH_ATTENTION)`; PyTorch's Windows wheels have no FlashAttention ("No available kernel"). `widen_flash_only_sdpa` allows memory-efficient, then math, when flash is unavailable (same attention; max difference 0.0039 in bf16 on this card).
 3. **Click-only masks dropped.** `Sam3MultiplexTracking._build_sam2_output` returned `{}` for frames with no cached detector output, discarding the tracker's masks: the first click returned no object and 238 of 240 propagated frames were empty. `fix_sam2_output_cache_miss` gives it SAM 3's behaviour (`_build_tracker_output`). After the fix: 0 empty frames.
 4. **`start_session` always failed.** The predictor passes `offload_state_to_cpu`, which 3.1's `init_state` does not take. `fix_init_state_offload_kwarg` accepts the flag and refuses True.
+5. **Text and box propagation crashed on the window's last frame.** The detector's window was one frame short; `fix_detector_window_end` (see "Text prompts and the detector window" below). Also covered by a CPU test in `tests/unit/test_sam3_compat.py`.
 
 ### Numbers (A4500, 2048x1152)
 
@@ -106,20 +108,22 @@ NFR-03 (provisional goal under 1 s after session open) is met for every prompt e
 
 Without a cap, the driver's sysmem fallback let PyTorch reserve 34 GB on the 20 GB card: frames stalled for 20 to 30 s, then a raw `CUDA error: out of memory` (`torch.AcceleratorError`) instead of a catchable OOM. `torch.cuda.set_per_process_memory_fraction((free_at_start - reserve) / total)` makes PyTorch raise `torch.OutOfMemoryError` at the cap, which PRD 7's OOM path needs. This is how the engine should enforce PRF-G04 (VRAM reserve).
 
-### Text prompts: open
+### Text prompts and the detector window (fix 5)
 
-Text prompts work on the prompted frame ("person": 1 object, 0.96; "headrest": all 3, 0.95 to 0.96; 0.60 to 0.67 s), but **text propagation fails** on this box. Fresh session, `text="headrest"`, forward propagation of 100 frames under the 17.4 GB cap:
+Text propagation crashed (`video_tracking_multiplex.py:1322`, `current_vision_feats[-1].expand(-1, B, -1)` on a zero-size batch) because the detector's tracking window is one frame short. The tracker processes `start..start+m` forward and `start-1..start-m` in reverse (`sam3_multiplex_tracking.py:295-297`); both detector paths treat the far end as exclusive (`sam3_multiplex_detector.py:384-402`, `:720-731`). On the window's last frame the batched path slices an empty feature tensor (`:921`); the per-frame path silently reuses the previous frame. Test before the fix: `max_frame_num_to_track=99` crashed after 80 delivered frames, `240` (past the end) ran all 240 frames with all 3 objects. **Fix 5**, `fix_detector_window_end`, passes m+1 clamped to the frames that exist; a CPU property test checks every tracked frame is inside both detector windows in both directions. Box-only sessions had the same bug (the spike's box run escaped it only because a click after the box switched it to the per-frame path).
 
-| `batched_grounding_batch_size` | Result |
-| --- | --- |
-| 16 (builder default) | OOM (tried to allocate 1.27 GiB) |
-| 8 | OOM (648 MiB) |
-| 4 | `RuntimeError` in `video_tracking_multiplex.py:1322` (`current_vision_feats[-1].expand(-1, B, -1)` with a zero-size batch dim) |
+After the fix (run 7), fresh session, `text="headrest"` (3 objects), 100 frames, 17.4 GB cap:
 
-The same zero-size crash happened in run 3 at batch 16 without a cap. Text concept prompts (FR-SEG) are blocked until it is fixed. Batches 2 and 1 were not reached. The log's progress bar showed 0/100 at the crash, but the generator yields in batches after a 15-frame hotstart, so the failing frame is not known.
+| `batched_grounding_batch_size` | Steady fps | Peak allocated | Peak on device |
+| --- | --- | --- | --- |
+| 16 (builder default) | OOM (1.27 GiB) | over 17.4 GB | |
+| 8 | OOM (648 MiB) | over 17.4 GB | |
+| 4 | 4.44 | 12.5 GB | 15.1 GB |
+| 2 | 4.16 | 10.3 GB | 13.4 GB |
+| 1 | 3.96 | 9.4 GB | 11.3 GB |
 
-**Suspected cause (code reading, not yet tested):** an off-by-one at the end of the batched detector's window. `sam3_multiplex_tracking.py:295-297` processes frames `start..start+max` inclusive, while `sam3_multiplex_detector.py:728-731` treats `start+max` as exclusive. On the last frame the cached chunk is one frame short and the feature slice at `sam3_multiplex_detector.py:921` comes back empty. The box run in this spike did not hit it because the click added after the box switched it to the per-frame path. Next: test with `max_frame_num_to_track` reaching the last frame of the folder, then a compat fix that makes the detector window inclusive.
+First frame arrives about 9.9 s after the request: the builder's `hotstart_delay=15` holds output for 15 frames and `postprocess_batch_size=16` yields in batches. Text then click (upstream's documented order) works: after the text pass, a click object with id `max_obj_id + 100` (0.03 s, frame 0 features cached) was added, and all 4 objects (3 headrests, door speaker) were tracked to frame 99 (3.0 fps, 11.3 GB peak). Untested: whether a click on a frame outside the earlier full pass reuses stale `tracking_bounds` (`sam3_multiplex_tracking.py:331-334`, set only on full propagation); B3 needs a GPU test for it.
 
 ### Logits
 
-Not yet probed: the probe's text half hits the crash above. To redo once text propagation works.
+Reachable inside the model, not in `outputs`: `_convert_low_res_mask_to_video_res` receives per-object logits (288, 288) float32 (range seen -8.0 to 5.2); `build_outputs` receives `tracker_low_res_masks_global` (1, 288, 288) float32 clamped to -1024..1024. 288x288 is square: the adapter resizes to 1/4 plate resolution with the plate's aspect before storing float16 (PRD 8).

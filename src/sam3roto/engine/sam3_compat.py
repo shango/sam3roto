@@ -23,6 +23,15 @@ Found in the B2 spike.
 `Sam3BasePredictor.start_session` always passes `offload_state_to_cpu`, which the 3.1
 model's `init_state` does not accept, so every `start_session` request raised TypeError.
 `fix_init_state_offload_kwarg` accepts the flag and refuses True (3.1 has no such mode).
+
+The detector's tracking window is one frame short. The tracker processes `start..start+m`
+forward and `start-1..start-m` in reverse (`_get_processing_order`), but both detector
+paths (`forward_video_grounding_multigpu`, `forward_video_grounding_batched_multigpu`)
+treat the far end as exclusive. On the last frame the batched path slices an empty
+feature tensor and text or box propagation crashes in `_prepare_memory_conditioned_features`
+(B2: crash with m=99 on a 240-frame folder, all 240 frames fine with m=240). The per-frame
+path silently reuses the previous frame instead. `fix_detector_window_end` passes m+1,
+clamped to the frames that exist.
 """
 
 import functools
@@ -125,6 +134,38 @@ def fix_init_state_offload_kwarg() -> None:
     cls.init_state = init_state
 
 
+def inclusive_window_kwargs(kw: dict[str, Any]) -> dict[str, Any]:
+    """Detector kwargs with the tracking window's far end made inclusive (see docstring)."""
+    m = kw.get("max_frame_num_to_track")
+    if m is None:
+        return kw
+    start = kw.get("propagate_in_video_start_frame_idx") or 0
+    if kw.get("track_in_reverse", False):
+        m = min(m + 1, start + 1)  # lowest frame start-m, not below 0
+    else:
+        m = min(m + 1, kw["num_frames"] - start)  # highest frame start+m, not past the end
+    return {**kw, "max_frame_num_to_track": m}
+
+
+def _with_inclusive_window(original: Any) -> Any:
+    @functools.wraps(original)
+    def wrapped(self: object, **kw: Any) -> Any:  # upstream call sites pass keywords only
+        return original(self, **inclusive_window_kwargs(kw))
+
+    vars(wrapped)["_sam3roto_fixed"] = True
+    return wrapped
+
+
+def fix_detector_window_end() -> None:
+    """Wrap both detector entry points with `inclusive_window_kwargs`. Idempotent."""
+    detector = importlib.import_module("sam3.model.sam3_multiplex_detector")
+    cls = detector.Sam3MultiplexDetector
+    for name in ("forward_video_grounding_multigpu", "forward_video_grounding_batched_multigpu"):
+        original = getattr(cls, name)
+        if not getattr(original, "_sam3roto_fixed", False):
+            setattr(cls, name, _with_inclusive_window(original))
+
+
 def load_model_builder() -> ModuleType:
     """Import `sam3.model_builder` with the shims and fixes in place."""
     ensure_pkg_resources()
@@ -132,4 +173,5 @@ def load_model_builder() -> ModuleType:
     widen_flash_only_sdpa()
     fix_sam2_output_cache_miss()
     fix_init_state_offload_kwarg()
+    fix_detector_window_end()
     return builder
