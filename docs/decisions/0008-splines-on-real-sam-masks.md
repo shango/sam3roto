@@ -149,6 +149,25 @@ The logits path and the stored-mask path give the same outline (IoU 0.991), and 
 
 NFR-05 asks for 10 frames/s per 32-point shape; the test that checks it uses a synthetic shape at 2K and passes. The ELOT0191 person at UHD (a box of about 2000x2000 plate px) solved at 1.0 frame/s. Half the time was the exact distance transform (SciPy). **Fixed:** OpenCV's exact transform gives the same values (within 4e-6 px) about 11 times faster: 1.0 to 1.7 frames/s. The rest is spread over the 4x-supersampled IoU of the whole shape (drift guard and metrics), contour-track warping, and silhouette registration (about 0.07 s per frame at 512 px). Getting person-sized UHD shapes to 10 frames/s needs band-limited IoU and distance fields (only the few pixels around the edge matter); proposed as follow-up work, with an NFR-05 test at UHD on a person-sized shape.
 
+### 9. Second real shot: ELOT0138 (measured after acceptance, current defaults)
+
+ELOT0138 (sent by the project owner, 2026-10-13): a kitchen, UHD, 1001-1240 with frames 1082, 1085 and 1086 missing (held, FR-PRJ-01 hold missing), camera locked off. Seven objects clicked on 1121 and propagated both ways in one SAM 3.1 run (`plates/ELOT0138.s3r`, 277 s for 7 objects); splines solved from key frame 1121 (`plates/b4/e138_<obj>/`).
+
+| Object | Kind | Needs key (of 240) | Fit IoU mean / min | Slide p95 vs KLT (reference's own normal error) | Jitter p50 | Key density |
+| --- | --- | --- | --- | --- | --- | --- |
+| Refrigerator (`obj_0003`) | rigid, static | 0 | 0.987 / 0.985 | 2.7 px (8.9) | 0.32 px | 100 |
+| Microwave (`obj_0004`), cut by the frame | rigid, static | 0 | 0.995 / 0.991 | 3.0 px (3.4) | 0.27 px | 82 |
+| Pressure cooker (`obj_0006`) | rigid, static | 0 | 0.988 / 0.972 | 2.7 px (2.7) | 0.34 px | 99 |
+| Man (`obj_0001`) | person | 14 | 0.936 / 0.905 | reference unusable (39) | 0.23 px | 84 |
+| Woman (`obj_0002`) | person | 18 | 0.955 / 0.874 | reference unusable (31) | 0.19 px | 98 |
+| Butcher block (`obj_0005`) | rigid, static | 6 | 0.955 / 0.713 | 6.4 px (68) | 0.24 px | 86 |
+| Island (`obj_0007`) | rigid, static | 239 | 0.568 / 0.459 | not meaningful | | |
+
+- **Rigid objects hold.** No needs-key frames, fit IoU 0.97 or more, and slide at the KLT reference's own error: the camera does not move, so the true slide is close to zero and what is measured is the reference's noise.
+- **People track far better than on ELOT0191** (14 and 18 needs-key frames against 204): they stand and gesture moderately. SAM's masks change most around the three held frames (1083 to 1087, where the plate jumps two frames at once).
+- **Key density is still about 100 on objects that do not move.** This is item 6 in its plainest form: SAM's edge flicker (0.2 to 0.3 px per frame) is all there is to follow. ELOT0138's static objects are the benchmark for approval 2 (temporal logits smoothing): the target is a handful of keys over the shot.
+- **The island and the butcher block are an engine problem, not a spline one.** With a block resting on an island, SAM 3.1 reinterprets the object whenever a click object restarts from its stored mask (decision 0007: interior clicks plus correction clicks), which happens at the start of a propagation run in a new process and at every window restart. Frame-to-frame IoU drops to 0.51 (block) and 0.63 (island) at 1121 and 1122, and to 0.58 at the 1212 restart, while the other five objects stay at 0.98 or more there. The island's key-frame mask (the prompt) lacks its left panel, which every propagated frame has, so its key fit does not match the shot. Proposed as engine follow-up work (decision 0007 territory, needs its own approval): use the other objects' masks as negative clicks when a click object restarts, and keep the propagation run in the same process as the prompts in the CLI (as the UI will).
+
 ## Thresholds (`tests/thresholds.toml`)
 
 Not frozen yet: the real-shot numbers above come from one shot, and the M5 exit needs two. Once a second real shot is measured (the project owner is sending one), the plan is: tighten the synthetic gates to the new tracker's values plus margin (for example `rotate_slide_p95` 4.0 to about 1.0, `static_slide_p95` 0.75 to about 0.5), and add a `[real]` section gated by a `slow` test that runs only when `plates/` holds the shot (plates are never in git).

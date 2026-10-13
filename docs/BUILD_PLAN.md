@@ -71,6 +71,8 @@ Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
 
+- 2026-10-13 (session 9, B4): ELOT0138 measured as the second real shot (7 objects, one SAM 3.1 run; 0008 item 9): rigid objects clean, people 14 and 18 needs-key, key density about 100 even when static. Engine finding: ambiguous click objects change at restarts (block on island), proposed follow-up. Owner asked for research on soft-edge mattes (HANDOFF next step 8).
+
 - 2026-10-13 (session 9, B4): 0008 approval 5 built: ordered projection and a relative fallback in the re-key refit, no blend into a re-laid re-key (person fit IoU min 0.757 to 0.792); the bounded slide was tried and not adopted. Owner sent ELOT0138 (1001-1240, frames 1082, 1085, 1086 missing) as the second real shot.
 
 - 2026-10-13 (session 9, B4): decision 0008 accepted by the owner (all five approvals); `local_normal_only` and `silhouette_prior` are the defaults (spline tests pass, 2K bench 13.3 to 17.9 frames/s). Owner chose the in-repo TOML writer for A13.
