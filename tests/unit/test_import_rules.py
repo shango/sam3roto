@@ -14,10 +14,11 @@ ALLOWED_INTERNAL = {
     "store": {"core"},
     "io": {"core"},
     "rpc": {"core"},
-    "engine": {"core", "store", "io", "rpc"},
+    "engine": {"core", "store", "io", "rpc", "perf"},
     "splines": {"core", "store", "io"},
     "export": {"core", "store", "io", "splines"},
-    "ui": {"core", "store", "io", "rpc", "splines", "export"},
+    "perf": {"core"},  # PERFORMANCE 12; workers validate settings with its schema
+    "ui": {"core", "store", "io", "rpc", "splines", "export", "perf"},
 }
 GPU_ONLY = {"torch", "sam3", "triton"}
 UI_ONLY = {"PySide6"}

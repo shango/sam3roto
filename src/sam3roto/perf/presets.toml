@@ -1,0 +1,61 @@
+# Preset values per mode (docs/PERFORMANCE.md section 8, FR-PRF-01).
+#
+# Balanced is each control's default in schema.py; a table lists only the values that
+# differ from it. Values marked provisional in the schema wait for measurements on the
+# RTX 5090 (B5a for Roto, C0 for 3D) and change only with a changelog note.
+#
+# Low VRAM also forces gpu_residency = "exclusive" and unload_geometry = true whatever the
+# overrides say (PERFORMANCE 8); see presets.FORCED.
+#
+# torch.compile is "On*" for Quality and Fast in PERFORMANCE 8. It stays off in every
+# preset until a Windows measurement shows a gain (M0 ran without it).
+
+[roto.quality]
+long_edge = 4096  # the plate's own size, capped at 4096
+chunk_len = 300
+max_objects = 32
+
+[roto.balanced]
+
+[roto.fast]
+long_edge = 1536
+store_logits = false
+flow_quality = "fast"
+solver_max_nfev = 25
+proxy_resolution = "half"
+
+[roto.low_vram]
+long_edge = 1536
+chunk_len = 80
+max_objects = 8
+proxy_resolution = "half"
+gpu_residency = "exclusive"
+
+[3d.quality]
+views = 12
+view_long_edge = 1536
+geometry_res = 756
+stage1_steps = 50
+stage2_weight_source = "mixed"
+pose_optimization = true
+simplify = 0.9
+color_output = "baked_uv"  # vertex color while the baker is unavailable
+texture_size = 2048
+
+[3d.balanced]
+
+[3d.fast]
+views = 4
+view_long_edge = 768
+geometry_model = "off"
+stage1_steps = 12
+stage2_steps = 12
+simplify = 0.97
+
+[3d.low_vram]
+views = 4
+view_long_edge = 768
+geometry_model = "da3_small"
+geometry_res = 336
+gpu_residency = "exclusive"
+unload_geometry = true

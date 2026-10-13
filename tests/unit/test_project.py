@@ -135,7 +135,7 @@ def test_roundtrip_mode_performance_reconstructions(tmp_path: Path) -> None:
     p.plate.kind = "image_sequence"
     p.plate.source_colorspace = "srgb_display"
     p.performance["3d"].preset = "quality"
-    p.performance["roto"].overrides["PRF-R02"] = 120
+    p.performance["roto"].overrides["chunk_len"] = 120
     rec = p.add_reconstruction(statue.id)
     rec.views = [1012, 1040, 1077]
     rec.active_version = 3
@@ -146,7 +146,7 @@ def test_roundtrip_mode_performance_reconstructions(tmp_path: Path) -> None:
     r = q.reconstructions[0]
     assert (r.id, r.name, r.obj, r.view_mode) == ("rec_0001", "statue_1", statue.id, "multi")
     assert r.export.scale_cm == ReconScale("height", 180.0) and r.export.pivot == "bottom_center"
-    assert q.performance["roto"].overrides == {"PRF-R02": 120}
+    assert q.performance["roto"].overrides == {"chunk_len": 120}
 
 
 def test_reconstruction_ids_and_names() -> None:
