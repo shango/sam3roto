@@ -1,6 +1,6 @@
 # Handoff: SAM 3 Roto build
 
-Last updated: 2026-10-13, end of session 6. **B3 is done** (the real `Sam31Adapter`, decision 0007 accepted). The next session starts **B4** (splines on real SAM masks, the project owner's top priority), on this Windows GPU box. Branch state: see "Where things are".
+Last updated: 2026-10-13, session 7. **B3 is done and merged to `main`** (the real `Sam31Adapter`, decision 0007 accepted; M0 exit). Session 6 ended in a host power-off before its commit; session 7 found the work intact, reran every check (GPU 16 passed in one clean run) and committed it. **B4** (splines on real SAM masks, the project owner's top priority) runs on branch `m5-real-masks`, on this Windows GPU box, on ELOT0191 only for now (owner, 2026-10-13). Branch state: see "Where things are".
 
 Read in this order: this file, `docs/BUILD_PLAN.md` (status table and handoff log), `docs/decisions/0007-sam31-object-groups-and-box-prompts.md`, `docs/sam3_api_notes.md` ("How the adapter drives SAM 3.1"), `docs/decisions/0002-spline-flow-prediction.md` (B4 revisits it), then PRD 9 and 14.
 
@@ -9,12 +9,12 @@ Read in this order: this file, `docs/BUILD_PLAN.md` (status table and handoff lo
 | Item | Value |
 | --- | --- |
 | Repo | remote `github.com/shango/sam3roto` (private). Windows checkout: `C:\Users\Shadow\Documents\dev\sam3roto` |
-| Branches | `main`: M0, M1, M5, M4 CPU subsets. **`m0-sam31-spike`**: B1, B2, B3 (merge to `main` when the project owner says so; that is the M0 exit). `m9-perf-schema`: cut from `m0-sam31-spike` at `36c87c5` for A14/A13, no commits yet; rebase it on the merged `main` |
+| Branches | `main`: M0 (B1 to B3 merged from `m0-sam31-spike`, 2026-10-13), M1, M5, M4 CPU subsets. **`m5-real-masks`**: B4, cut from `main` after the merge. `m9-perf-schema`: cut from `m0-sam31-spike` at `36c87c5` for A14/A13, no commits yet; rebase it on `main` before starting |
 | Machine | Windows 11 **Shadow cloud PC** (VM), NVIDIA RTX A4500 20 GB (Ampere, sm_86, WDDM with display), driver 597.16, 8 vCPU EPYC 7543P |
 | Weights | `%LOCALAPPDATA%\SAM3Roto\models\sam3.1_multiplex.pt` (+ `LICENSE`), SHA-256 `0567debe...41cb6` (full value in `sam3_adapter.WEIGHTS_SHA256`). Never in git |
 | Test plate | `plates\ELOT0191_pl01_raw_4K_v01\` (240 frames, 1001-1240, UHD half DWAA, linear sRGB), project `plates\ELOT0191.s3r` (gain 0.9044, model frames 2048x1152 cached, scale 0.5333). `plates/` is git-ignored |
 | B3 outputs | `plates\probe_b3\` (probe `results_run1..3.json`, logs, overlays, GPU test logs). `plates\ELOT0191_b3.s3r`: CLI run, person clicked at 1121 and propagated both ways (real SAM masks with logits for B4). `plates\ELOT0191_b3mix.s3r`: CLI run with text "headrest" (obj_0002 to 0004) plus the clicked person (obj_0001), 2 passes per window, 4 min 13 s; all 4 objects on all 240 frames, the person identical to the click-only run. Check either with `uv run python tools/check_masks.py plates/ELOT0191_b3mix.s3r obj_0001,obj_0002,obj_0003,obj_0004 --around 1211,1031` |
-| Tests | CPU: **215 passed + 2 strict xfails** (217 collected), about 2 min 40 s. `-m gpu`: `tests/gpu/test_sam3_import.py` (7) and `tests/gpu/test_sam31_adapter.py` (9, about 5 min, needs `plates/`). `-m slow`: 1 (NFR-05) |
+| Tests | CPU: **215 passed + 2 strict xfails** (217 collected), about 2 min 40 s. `-m gpu`: **16 passed** in one run on the committed code (session 7, 5 min 14 s, log `plates\probe_b3\gpu_tests_session7.log`): `tests/gpu/test_sam3_import.py` (7) and `tests/gpu/test_sam31_adapter.py` (9, needs `plates/`). `-m slow`: 1 (NFR-05) |
 | Untracked on purpose | `tests/fixtures/project_v1/` (A14 migration fixture, belongs on `m9-perf-schema`) |
 | Not installed here | Nuke, Silhouette, Inno Setup (A10 host tests, B6, B7: ask the user) |
 
@@ -31,8 +31,8 @@ Read in this order: this file, `docs/BUILD_PLAN.md` (status table and handoff lo
 
 ## Next steps
 
-1. **Merge `m0-sam31-spike` to `main`** once the project owner says so (M0 exit), then rebase `m9-perf-schema`.
-2. **B4 (top priority):** run `splines.pipeline.solve_object` on the real masks in `plates/ELOT0191_b3.s3r` (person) and at least one more shot (ask the user; also try `ELOT0191_b3mix.s3r` headrests, small rigid objects); measure the decision 0002 metrics (tangential slide, fit IoU, key density, topology churn); revisit every item of 0002; only then freeze `tests/thresholds.toml` (only ever tightened). The stored logits allow sub-pixel contours (`store.logits.upsample`), worth comparing with the mask path in stage 1.
+1. Done in session 7: `m0-sam31-spike` merged to `main`. Rebase `m9-perf-schema` on `main` before A14.
+2. **B4 (top priority, `m5-real-masks`):** run `splines.pipeline.solve_object` on the real masks in `plates/ELOT0191_b3.s3r` (person) and `ELOT0191_b3mix.s3r` (headrests, small rigid objects). ELOT0191 only for now (owner, 2026-10-13); the second real shot for the M5 exit comes later; measure the decision 0002 metrics (tangential slide, fit IoU, key density, topology churn); revisit every item of 0002; only then freeze `tests/thresholds.toml` (only ever tightened). The stored logits allow sub-pixel contours (`store.logits.upsample`), worth comparing with the mask path in stage 1.
 3. **A14 then A13** (CPU, `m9-perf-schema`): as planned in the previous handoff (project schema 2 with migration and fixture; `sam3roto.perf` schema, presets, settings store, snapshot, estimator seeded with the A4500 numbers, CLI flags, fake `engine.capabilities` / `configure` / `release_gpu`). New for A13: `Sam31Settings` in `sam3_adapter.py` and `Engine(mask_threshold, store_logits)` are where the schema values land; PRF-R16 is a Project setting; the estimator picks the chunk length (0006 item 4); warn at import above 500 frames (NFR-06).
 4. **A10:** `.rbj` writer, schema, Nuke and Silhouette importers.
 5. Then B6, A11 with B5a, A12/B7, B8.
@@ -41,7 +41,7 @@ Read in this order: this file, `docs/BUILD_PLAN.md` (status table and handoff lo
 
 ## Environment quirks on this box
 
-- **Shadow cloud PC:** the host can power the VM off without warning. It looks like a crash but is a clean shutdown: check the System event log (User32 1074, Kernel-Power 109, no Event 41 or BugCheck) before suspecting the driver or code. Run long GPU jobs in the background with a log file and incremental results.
+- **Shadow cloud PC:** the host can power the VM off without warning. It looks like a crash but is a clean shutdown: check the System event log (User32 1074, Kernel-Power 109, no BugCheck) before suspecting the driver or code. An Event 41 at the next boot right after a User32 1074 means the host cut power partway through its own shutdown (session 6 end, 11:25), still not our code. Run long GPU jobs in the background with a log file and incremental results, and **ask the owner to commit at each green checkpoint** (session 6 lost nothing, but only by luck).
 - **uv** (0.13.0, winget). If not on PATH: `%LOCALAPPDATA%\Microsoft\WinGet\Packages\astral-sh.uv_Microsoft.Winget.Source_8wekyb3d8bbwe\uv.exe`; in Git Bash `export PATH="$(cygpath "$LOCALAPPDATA")/Microsoft/WinGet/Packages/astral-sh.uv_Microsoft.Winget.Source_8wekyb3d8bbwe:$PATH"`.
 - **Python 3.12.15** is uv-managed, no system Python. The `cpython-3.12` minor-version link is broken; to recreate `.venv` pass `--python "%APPDATA%\uv\python\cpython-3.12.15-windows-x86_64-none\python.exe"`. With `.venv` in place, `uv sync --extra engine` works. `uv add --no-sync` while a GPU job runs, then sync after it.
 - **Always use `uv run`** for ruff, pyright and pytest (`.venv\Scripts\pyright` directly reports bogus missing imports).
@@ -64,7 +64,7 @@ Read in this order: this file, `docs/BUILD_PLAN.md` (status table and handoff lo
 - `0001-engine-shutdown.md`: `engine.shutdown` RPC. Adopted.
 - `0002-spline-flow-prediction.md`: signed off; **revisit on real masks in B4.**
 - `0003-export-semantics.md`: holdouts, layer order, coverage (now logits by default, B3), manifest stores pixel-float bits (Nuke), name freezing deferred to A11.
-- `0004-ltx-alpha-gen-matte.md`: **proposed**; code gated on the B3a spike (32 GB card). LTX-2.x Community License approved 2026-10-12.
+- `0004-ltx-alpha-gen-matte.md`: **proposed**; code gated on the B3a spike (32 GB card). LTX-2.x Community License approved 2026-10-12. New section "No artist prep" (owner, 2026-10-13): the app meets every LTX input rule itself (`8n+1` windows with padding trimmed after, crops padded to multiples of 32, color, frame rate, memory); the artist never preps footage and the matte matches the plate's frame range and windows exactly.
 - `0005-two-mode-app-3d-objects.md`: **accepted 2026-10-13**; 3D dependency rows pending until C0.
 - `0006-sam31-chunking-and-memory.md`: **accepted 2026-10-13**; item 3 replaced by 0007.
 - `0007-sam31-object-groups-and-box-prompts.md`: **accepted 2026-10-13**: object groups, box as tracker corners, window restarts, logits at 288x288.

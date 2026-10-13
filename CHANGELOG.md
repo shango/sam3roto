@@ -36,6 +36,7 @@
 - `io.exr.write_exr` wrote FLOAT when every channel asked for the same format (OIIO ignores uniform `channelformats`). All-HALF files, including `write_rgb` and synthetic plates, are now really HALF.
 
 ### Changed
+- Decision 0004 (proposed): new "No artist prep" section. The app meets every LTX input rule itself (`8n+1` windows padded and trimmed, crops padded to multiples of 32, color, frame rate, memory) and the matte matches the plate exactly; the artist never prepares footage (project owner, 2026-10-13).
 - PRD 7, 8 and NFR-06, PERFORMANCE 6.1 updated for decisions 0006 and 0007: shots up to 500 frames (PRF-R02 range 40 to 500), window restarts without `add_mask`, object groups, logits at 288x288, PRF-R09 via logits, PRF-R10 to R13 set as model attributes, new PRF-R16 "Detector frame batch" (Project setting, default 4: masks differ slightly between values), PRF-G04 enforced by a PyTorch memory cap.
 - Spline tracker works on the shape's bounding box (distance fields with a 32 px margin, contour extraction, drift-guard IoU), exact vs full frame: 2048x1080 solve went from 0.9 to 13-21 fps per 32-point shape (NFR-05, `test_spline_solve_throughput_at_2k`, marker `slow`). `tools/spline_bench.py --size WxH`; its fps now excludes flow, which is per shot and shared.
 - Model-frame build uses a 64K-entry half-float lookup table (exact vs the reference transform) and 4 reader threads: 4K, 240 frames went from 233 s to 13 s.
