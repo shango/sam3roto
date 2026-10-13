@@ -39,7 +39,7 @@ Dev only: pytest (MIT), ruff (MIT), pyright (MIT).
 
 ## Pending approval: 3D Object mode (decision 0005, PRD_3D section 3)
 
-Not approved yet. Do not add any of these until the project owner signs off. The 3D worker rows go into the separate 3D runtime (`requirements3d.lock`), never into the app runtime or `pyproject.toml` main dependencies. C0 confirms which rows are really needed and fills in exact versions.
+Decision 0005 was accepted on 2026-10-13, but these rows are still not approved one by one: C0 confirms which are really needed, then the project owner approves the final list. Do not add any of them before that. The 3D worker rows go into the separate 3D runtime (`requirements3d.lock`), never into the app runtime or `pyproject.toml` main dependencies. C0 also fills in exact versions.
 
 | Package | Used by | License | Status |
 | --- | --- | --- | --- |

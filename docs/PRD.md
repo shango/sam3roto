@@ -760,7 +760,7 @@ The two risks most likely to move the schedule are spline stability on real foot
 - [ ] Internal code-signing certificate available? (M7)
 - [ ] Per-machine (admin) or per-user installs as the studio default (M7)
 - [ ] Pilot artist(s) and dates (M8)
-- [ ] Sign off decision 0005: two modes, separate 3D runtime, performance schema, license exclusions (C0)
+- [x] Sign off decision 0005: two modes, separate 3D runtime, performance schema, license exclusions (C0): accepted 2026-10-13
 - [ ] 3D open decisions in PRD_3D 15 (C0 to C5)
 
 ## 17. Appendix

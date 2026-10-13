@@ -31,7 +31,7 @@ Rule: no code path on Linux may import `torch` or `sam3`. The engine runs on Lin
 | A11 | PySide6 UI shell against the fake engine (offscreen Qt tests) | 11 | todo |
 | A12 | `tools/build_installer.ps1`, `installer/sam3roto.iss`, `weights.iss` drafts | 13 | todo |
 | A13 | `sam3roto.perf`: schema with field metadata, `presets.toml`, machine `settings.toml` store + migration, job snapshot + hash, VRAM estimator (pure), CLI `--preset` / `--set`, fake-engine `engine.capabilities` / `configure` / `release_gpu`, import-rules update; all CPU tests | PERFORMANCE 4-13 | todo |
-| A14 | Project schema 2 + migration + fixture (`mode`, `plate.kind`, `source_colorspace`, `performance`, `reconstructions`) | PRD 8, PRD_3D 8 | todo |
+| A14 | Project schema 2 + migration + fixture (`mode`, `plate.kind`, `source_colorspace`, `performance`, `reconstructions`) | PRD 8, PRD_3D 8 | in progress (`m9-perf-schema`, from `m0-sam31-spike`); A13 next |
 
 ### Phase B - Windows, GPU (after pull)
 
@@ -54,7 +54,7 @@ Runs in parallel with Phase B. Never changes the Roto engine runtime or the torc
 
 | # | Work | Spec | Machine | Status |
 | --- | --- | --- | --- | --- |
-| C0 | Windows spike: separate 3D runtime, cu128 torch, build pytorch3d / kaolin / spconv / gsplat for sm_120 into a wheelhouse, MV-SAM3D (`abb04b5`) + DA3-BASE (`3d835ec`) on the example scene, single view and 8 views, license-clean (no nvdiffrast, MeshFix, bpy), vendored patches 1-3, attempt patch 4 (pytorch3d UV baker), `docs/sam3d_api_notes.md`, record peak VRAM and times, 3D rows of the 5090 profile. **Report to the user before C2** | PRD_3D 3, 7, 14; decision 0005 | 5090 | todo, needs 0005 sign-off |
+| C0 | Windows spike: separate 3D runtime, cu128 torch, build pytorch3d / kaolin / spconv / gsplat for sm_120 into a wheelhouse, MV-SAM3D (`abb04b5`) + DA3-BASE (`3d835ec`) on the example scene, single view and 8 views, license-clean (no nvdiffrast, MeshFix, bpy), vendored patches 1-3, attempt patch 4 (pytorch3d UV baker), `docs/sam3d_api_notes.md`, record peak VRAM and times, 3D rows of the 5090 profile. **Report to the user before C2** | PRD_3D 3, 7, 14; decision 0005 | 5090 | todo (0005 accepted 2026-10-13) |
 | C1 | `io.media` (image sequences; movie once a decoder is approved), `recon.select`, view folder writer, `make_synthetic.py --motion orbit`, `FakeReconAdapter`, `engine3d` skeleton on the shared RPC | PRD_3D 5, 6, 7 | any | todo |
 | C2 | `MvSam3dAdapter`, `Da3Adapter`, RPC, progress, cancel, OOM fallback, versioned outputs, `sam3roto-cli recon` | PRD_3D 7, 8 | 5090 | todo |
 | C3 | 3D mode UI: mode switcher, Views / Reconstruct / Output tabs, view markers, 3D viewer (Qt Quick 3D `RuntimeLoader`) or turntable fallback | PRD_3D 10 | any + 5090 | todo |
@@ -71,6 +71,7 @@ Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
 
+- 2026-10-13 (session 4 checkpoint): decision 0005 accepted by the user. CPU suite healthy (192 passed, 2 xfail). Driver 597.16 being installed (reboot); B2 resumes after `nvidia-smi` confirms it. Meanwhile A14 then A13 on `m9-perf-schema`; A14 fixture written. Plan details in HANDOFF.md.
 - 2026-10-13 (planning, no code): PRD v1.1. Two modes: Roto + 3D Object (`docs/PRD_3D.md`, SAM 3D Objects + MV-SAM3D + optional DA3). Performance controls spec for both modes (`docs/PERFORMANCE.md`). Decision 0005 proposed (needs sign-off): separate 3D runtime and worker, GPU arbiter, license exclusions (nvdiffrast, MeshFix, bpy, CC BY-NC DA3 weights). New items A13, A14, B5a, Phase C (C0-C5). Phase B order unchanged.
 - 2026-10-12 (end of session 3): `m0-sam31-spike` pushed (B1 + `pkg_resources` shim; setuptools back to 84). HANDOFF.md rewritten for the Windows box. Waiting on the user's driver update to 597.16, then B2 spike and decision 0004 (chunk seeding).
 - 2026-10-12 (session 3, first Windows session, RTX A4500 20 GB, EPYC 7543P): CPU checks pass on Windows (188 + 2 xfail; NFR-05 10.0-18.1 fps per shape at 2K). B1 done on `m0-sam31-spike`: sam3 pinned to `0570b3a`, numpy 2 override, `pkg_resources` stand-in so setuptools 84 works (`engine/sam3_compat.py`), einops + psutil approved. Weights moved to `%LOCALAPPDATA%\SAM3Roto\models` (SHA-256 in api notes). ELOT0191 project recreated at `plates/ELOT0191.s3r` (gain 0.9044). Blocked for B2: user is updating the NVIDIA driver (565.90 -> 572+). Open: SAM 3.1 has no predictor-level `add_mask`, so chunk seeding (PRD 7) needs a decision after the spike. Nuke, Silhouette and Inno Setup are not installed on this box.

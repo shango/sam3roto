@@ -84,7 +84,7 @@ All PRD 3 constraints apply (Windows 10/11 x64, NVIDIA, CUDA only, offline at ru
 | `facebookresearch/sam-3d-objects` | `f91db41` | SAM License | Reference for the base package and checkpoints layout |
 | `ByteDance-Seed/Depth-Anything-3` | `3d835ec` | Apache 2.0 (code) | Geometry pass |
 
-**License rules for this mode (decision 0005, needs owner sign-off)**
+**License rules for this mode (decision 0005, accepted 2026-10-13)**
 
 | Item | License | Decision |
 | --- | --- | --- |
@@ -393,7 +393,7 @@ Run on the RTX 5090. C0 is a hard gate: no 3D UI work until it passes. Phase C d
 
 **Open decisions**
 
-- [ ] Sign off decision 0005 (two-mode app, separate 3D runtime, license exclusions) (C0)
+- [x] Sign off decision 0005 (two-mode app, separate 3D runtime, license exclusions) (C0): accepted 2026-10-13
 - [ ] Approve the 3D runtime dependency list produced by C0 (C0)
 - [ ] Movie decoder dependency (PyAV or alternative) and its FFmpeg license (C1)
 - [ ] `trimesh` for export helpers in `recon` (C1)

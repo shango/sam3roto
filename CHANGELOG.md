@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- Decision 0005 (two modes, separate 3D runtime, license exclusions) accepted by the project owner.
 - Docs, PRD v1.1: 3D Object mode spec (`docs/PRD_3D.md`: SAM 3D Objects, MV-SAM3D, optional Depth Anything 3), performance controls spec for both modes (`docs/PERFORMANCE.md`: presets, VRAM estimator, schema-driven Performance tab, HUD, benchmark), decision 0005 (proposed), pending and excluded 3D dependencies, build plan items A13, A14, B5a and Phase C.
 - Repo scaffold, CI on `windows-latest`, import-rules test (PRD 4).
 - `io.model_input` color transform (FR-COL-01), EXR read/write via OIIO, sequence scan with gap handling (FR-PRJ-01/02/03).
