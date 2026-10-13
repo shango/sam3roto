@@ -1,0 +1,140 @@
+# 0008: Splines on real SAM 3.1 masks (B4 revisit of decision 0002)
+
+Date: 2026-10-13. Status: **proposed**. Revisits decision 0002 as it required ("must be revisited on the GPU box with real SAM 3.1 masks before thresholds are frozen"). Evidence: ELOT0191 (UHD 3840x2160, 240 frames, SAM 3.1 logits from B3), `tools/spline_real.py`, raw results in `plates/b4/` (not in git).
+
+## Problem
+
+Decision 0002 tuned the spline tracker on synthetic shots: textured shapes over a textured background, with SAM-like noise added. On real SAM 3.1 masks the tracker meets things the synthetic shots do not have:
+
+- **Textureless objects.** The ELOT0191 headrests are smooth, out-of-focus leather. Optical flow (DIS) has nothing to lock onto inside them.
+- **Outlines cut by the frame.** The person and one headrest run off the edge of the plate.
+- **Big, complex outlines.** The whole person is one outline 6,720 px long at UHD, with ragged SAM noise where the legs meet the seat.
+- **Non-rigid motion.** The person talks with both hands, which leave and rejoin the body outline.
+- **Mask jitter.** SAM's edges move by about a pixel from frame to frame even where the object does not.
+
+## How slide was measured without ground truth
+
+A real shot has no ground-truth material points, so B4 uses two independent references for where each control point should be:
+
+- **KLT corners:** corner features inside the object, tracked with Lucas-Kanade (a different tracker from DIS), with a forward-backward check. A similarity transform from the key frame, fitted to the corners near each point (or all of them for a rigid object), gives the point's material position.
+- **Silhouette registration** (rigid, unoccluded objects only): the key-frame mask is registered to each frame's mask with an affine ECC warp, warm-started frame to frame.
+
+A reference is only trusted where its own error across the outline (the "normal" error) is small. Both agree on headrest 3 (slide p95 34.6 and 32.6 px, below). Neither works on the person (KLT measures 21% of points, normal error 68 px), so the person is judged by fit IoU, the drift guard and overlays.
+
+## Findings and changes
+
+### 1. Fixed: corners used up the point budget (fit, stage 3)
+
+With more corners than `max_points`, the fit kept every second corner by position. On the person (69 corners, almost all on the ragged legs) that spent all 32 points there and gave the head none: the spline cut straight across the forehead at the key frame (fit IoU 0.878). Now the strongest corners are kept, at most half the budget, and the rest of the points go where the fit error is.
+
+| Person key frame, fit IoU | 32 points | 64 points | 96 points |
+| --- | --- | --- | --- |
+| Before | 0.878 | 0.927 | 0.996 |
+| After | **0.986** | **0.994** | 0.996 |
+
+Headrests unchanged (they have fewer corners than points). New test `test_corners_do_not_use_up_the_point_budget`.
+
+### 2. Fixed: the frame edge was not an edge (tracker, stage 4)
+
+The contour of an object cut by the frame runs along the plate border, but the distance field the tracker snaps to did not treat the border as an edge, so those points read as deep inside the mask, were pulled inward and set off the drift guard on almost every frame. The distance field now counts beyond the plate as outside. New tests in `tests/unit/test_spline_pipeline.py`.
+
+| Headrest 2 (cut by the left frame edge) | Needs key (of 240) | Fit IoU mean / min |
+| --- | --- | --- |
+| 0002 as built | 184 | 0.929 / 0.647 |
+| With fixes 1 and 2 | 20 | 0.977 / 0.954 |
+| With fixes 1 and 2 and proposals 3 and 4 | **0** | 0.982 / 0.969 |
+
+(No slide figure here: the visible part of this headrest changes as the camera pans past the frame edge, so neither reference holds; the KLT normal error is 36 px.)
+
+### 3. Proposed: local flow only across the edge (decision 0002 item 2, edge-gated local flow)
+
+On headrest 3 the points on its right edge bunched together (spacing 36 to 39 px at the key frame, 7 px sixty frames later; one point slid 50 px down the edge). Along a straight edge the image cannot say how far a point moved along it (the aperture problem), so the tangential part of local flow is noise, and normal snap keeps whatever tangential error the prediction had. **Change:** use only the normal part of local flow's deviation from the shape's overall motion; the motion along the edge comes from the whole shape. On textured synthetic shots it changes nothing; on headrest 3 it halves slide p95 and removes every needs-key flag (table in 4).
+
+### 4. Proposed: silhouette prior for the shape's overall motion (decision 0002 item 2, affine prior)
+
+Inside a textureless object DIS under-reads the motion: headrest 3's mask moved 74.5 px in 60 frames, DIS's interior affine said 65.3 (12% short; the synthetic shots showed 5% near edges). **Change:** each frame, register the key-frame mask to the new mask (affine ECC, warm-started from the last frame). Where the registered key mask matches the new mask (IoU 0.98 or more; blended down to flow alone at 0.95), the registration gives the shape's motion. It is anchored to the key frame, so it does not drift, and it needs no texture. Non-rigid shapes (the person) fall back to flow on their own, because the registered mask stops matching.
+
+Headrest 3 (rigid, unoccluded), slide against the KLT reference (independent of the silhouette prior):
+
+| Tracker | Slide p50 | Slide p95 | p95 by distance from the key: 1-20 / 21-60 / 61+ frames | Needs key | Fit IoU mean |
+| --- | --- | --- | --- | --- | --- |
+| 0002 as built | 5.0 px | 34.6 px | 8.8 / 27.8 / 50.1 | 26 | 0.965 |
+| 0002 with PRD's 2 px disagreement | 5.9 | 34.6 | 9.6 / - / - | 33 | 0.965 |
+| 0002, spacing weight 1.0 | 6.3 | 26.2 | 9.0 / - / - | 117 | 0.959 |
+| + local flow across the edge only (3) | 5.4 | 18.4 | 5.8 / 12.7 / 20.9 | 0 | 0.979 |
+| + silhouette prior (4) | **1.1** | **3.3** | 3.1 / 3.2 / 3.5 | 0 | 0.972 |
+
+(The 0002 ablation rows were measured against the silhouette reference, which agreed with KLT within 2 px on the as-built row.) With both changes slide no longer grows with distance from the key; the 3.3 px left matches the KLT reference's own error (its normal error is 3.4 px), so the real slide is likely lower. Visually the right-edge points stay evenly spaced over the whole shot.
+
+Synthetic shots with ground-truth material points (3 shapes x 2 seeds, 40 frames; max p95 slide over the six runs, px):
+
+| Motion | 0002 | 3 only | 3 + 4 |
+| --- | --- | --- | --- |
+| static | 0.63 | 0.63 | 0.38 |
+| static, SAM noise | 4.25 | 4.25 | 3.15 |
+| translate | 3.28 | 3.30 | **0.57** |
+| translate, SAM noise | 4.36 | 4.38 | 4.70 |
+| rotate | 3.45 | 2.94 | **0.61** |
+| rotate, SAM noise | 4.11 | 4.05 | 2.99 |
+| scale | 2.20 | 2.20 | **0.64** |
+| scale, SAM noise | 4.79 | 4.80 | 3.86 |
+| wobble (non-rigid) | 5.28 | 5.28 | 5.25 |
+| wobble, SAM noise | 6.13 | 6.13 | 6.53 |
+| occlusion (known gap) | 82.1 | 67.9 | 70.3 |
+
+With both changes as defaults, every spline test passes (83, and the two known-gap strict xfails still fail), so every gate in `tests/thresholds.toml` holds. Noisy translate gets slightly worse at its maximum (4.36 to 4.70) while its median holds (2.04 to 1.98). Raw table: `plates/b4/synthetic_cmp.txt`.
+
+### 5. Person: one shape cannot follow a gesturing person (no change proposed)
+
+The person (`obj_0001` in `ELOT0191_b3.s3r`, clicked at 1121) is one outline about 6,720 px long, cut by the bottom of the frame. Over the shot the person turns, leans and talks with both hands, which leave and rejoin the body outline. Tracked as one 32-point shape from the key frame at 1121:
+
+| Person, one 32-point shape keyed at 1121 | Needs key (of 240) | Fit IoU mean / min |
+| --- | --- | --- |
+| 0002 as built | 240 | 0.682 / 0.553 |
+| With fixes 1 and 2 | 234 | 0.927 / 0.851 |
+| With fixes 1 and 2 and proposals 3 and 4 | 204 | 0.934 / 0.853 |
+| Same, plus a re-key every 20 frames (12 re-keys) | 143 | 0.957 / 0.757 |
+
+Re-keys every 20 frames lift the mean fit and remove 61 of the 204 flags, but the drift guard still trips two frames after a re-key (1003, 1022, 1042 in the first 60 frames, the fastest gestures). The worst frame gets worse (0.853 to 0.757) and the exported points jump at the re-keys (second difference p95 11.8 to 56.7 px), so on this shape re-keys alone are not the answer.
+
+What the overlays show: head and shoulders stay on the SAM edge over the whole shot. A hand that moves away from the body has no points of its own (it lay against the body at the key frame), so the spline cuts straight across it (frame 1180). 120 frames from the key (frame 1001) the person has turned and swung an arm wide, and the shape lags behind. Fixes 1 and 2 are what lift the fit; proposals 3 and 4 help a little (needs key 234 to 204) and do no harm on a non-rigid shape. Neither slide reference works on the person (KLT measures 21% of the points and its own normal error is 59 px), so the person is judged by fit IoU, the drift guard and the overlays.
+
+SAM also opens short-lived gaps between arm and body. Stage 2 makes each a subtract shape, as PRD 9 specifies: 9 on this shot, 5 of them lasting one or two frames.
+
+This is the case the drift guard and re-key frames (FR-SPL-03) exist for, and the usual way to roto a gesturing person is several shapes (head, torso, each arm and hand), which the app already allows: click each part as its own object (M3 object split).
+
+### 6. Key density and chatter come from SAM's edges (no change yet)
+
+Every frame comes out as a key (key density about 100 per 100 frames) because the points follow SAM's edge jitter: on headrest 3 the exported points move a median 0.9 px per frame (second difference; p95 2.1 px) on a smoothly moving rigid object. Raising the solver's acceleration weight does not help (normal snap re-applies the mask edge every frame), and heavier smoothing trades fit for keys:
+
+| Headrest 3, rigid | Kept keys of 240 | Fit IoU min |
+| --- | --- | --- |
+| Savitzky-Golay window 5, `key_tol` 0.5 px (PRD) | 240 | 0.963 |
+| window 5, 2 px | 152 | 0.964 |
+| window 9, 2 px | 91 | 0.958 |
+| window 15, 2 px | 57 | 0.935 |
+
+The fix belongs in stage 1, before the fit: temporal smoothing of the logits (flow-compensated, as PRD 9 stage 1 step 4 already allows for "chatter" objects). Proposed as follow-up work, measured with the jitter metric `tools/spline_real.py` now reports; key density stays "reported, no gate".
+
+### 7. Logits stay the mask source (confirmed)
+
+The logits path and the stored-mask path give the same outline (IoU 0.991), and the logits contour is smooth, so the key fit reaches `fit_tol` with 13 points where the stair-stepped mask needs 28. Over time the 28-point shape follows the mask more closely (fit IoU 0.987 vs 0.972) only because it has more points. Fewer points for the same key fit is what artists want, so PRD 9 stage 1 (bilinear on logits) stands.
+
+### 8. Speed at UHD: person-sized shapes are far below NFR-05 (partly fixed)
+
+NFR-05 asks for 10 frames/s per 32-point shape; the test that checks it uses a synthetic shape at 2K and passes. The ELOT0191 person at UHD (a box of about 2000x2000 plate px) solved at 1.0 frame/s. Half the time was the exact distance transform (SciPy). **Fixed:** OpenCV's exact transform gives the same values (within 4e-6 px) about 11 times faster: 1.0 to 1.7 frames/s. The rest is spread over the 4x-supersampled IoU of the whole shape (drift guard and metrics), contour-track warping, and silhouette registration (about 0.07 s per frame at 512 px). Getting person-sized UHD shapes to 10 frames/s needs band-limited IoU and distance fields (only the few pixels around the edge matter); proposed as follow-up work, with an NFR-05 test at UHD on a person-sized shape.
+
+## Thresholds (`tests/thresholds.toml`)
+
+Not frozen yet: the real-shot numbers above come from one shot, and the M5 exit needs two. Once a second real shot is measured (the project owner is sending one), the plan is: tighten the synthetic gates to the new tracker's values plus margin (for example `rotate_slide_p95` 4.0 to about 1.0, `static_slide_p95` 0.75 to about 0.5), and add a `[real]` section gated by a `slow` test that runs only when `plates/` holds the shot (plates are never in git).
+
+## Approvals needed
+
+1. Make items 3 and 4 the defaults (`TrackSettings.local_normal_only`, `TrackSettings.silhouette_prior`), replacing decision 0002 items "edge-gated local flow" (tangential part) and "affine motion prior" (as the only source of the shape's motion).
+2. Follow-up for item 6: temporal logits smoothing in stage 1, measured on ELOT0191 and the second shot.
+3. Person-sized, non-rigid objects (item 5): no tracker change. The slide gates stay on rigid and hard-surface objects; a gesturing person is judged by fit IoU and the drift guard, and the documented workflow is one object per body part (M3 object split).
+4. Follow-up for item 8: band-limited distance fields and IoU, with an NFR-05 test at UHD on a person-sized shape.
+
+## Artist-facing impact
+
+Splines on hard-surface objects (the PRD's first success criterion) stay on the material instead of sliding along the outline, including on plain surfaces with no texture. Objects cut by the frame no longer flag "needs key" on every frame. Person-sized outlines get points where the shape needs them. Nothing changes in the file formats or hosts.

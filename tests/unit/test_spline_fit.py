@@ -51,6 +51,31 @@ def test_max_points_respected() -> None:
     assert len(s) == 6
 
 
+def _ragged_dome() -> np.ndarray:
+    """A smooth dome over a ragged base: many corners on one side, none on the other (B4:
+    a person cut by the frame, with SAM noise where the legs meet the seat)."""
+    import cv2
+
+    m = np.zeros((400, 400), np.uint8)
+    cv2.circle(m, (200, 220), 150, 1, -1)
+    m[300:] = 0
+    teeth = [[x, 300] for x in range(68, 333, 12)]
+    poly = [[68, 300]] + [p for x, _ in teeth for p in ([x + 6, 312], [x + 12, 300])]
+    cv2.fillPoly(m, [np.array(poly, np.int32)], 1)
+    return cv2.GaussianBlur(m.astype(np.float32), (0, 0), 1.0)
+
+
+def test_corners_do_not_use_up_the_point_budget() -> None:
+    # B4: with more corners than points, the fit kept every k-th corner and gave the smooth
+    # dome no point at all (IoU 0.88 on the ELOT0191 person at 32 points).
+    soft = _ragged_dome()
+    s = fit_shape(contour_from_mask(soft), FitSettings(max_points=16))
+    assert len(s) == 16
+    fit, mask = rasterize(s, *soft.shape) >= 0.5, soft >= 0.5
+    assert _iou(fit, mask) > 0.97  # was 0.92; 16 points cannot follow 22 teeth
+    assert _iou(fit[:290], mask[:290]) > 0.985  # the dome itself (was 0.92)
+
+
 def test_exact_point_count() -> None:
     """Stage 5 refits ask for the tracked shape's point count."""
     shot = _shot("blob")

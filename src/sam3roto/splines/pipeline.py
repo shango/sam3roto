@@ -59,10 +59,13 @@ def solve_object(
     settings: SplineJobSettings | None = None,
     progress: Callable[[int, int], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
+    frame_area: int | None = None,
 ) -> list[SolvedShape]:
+    """`frame_area` is the plate's pixel count when `masks` are crops of it, so regions
+    smaller than 0.02% of the frame (PRD 9 stage 1) are dropped as on the full plate."""
     st = settings or SplineJobSettings()
     fit = FitSettings(max_points=st.max_points, fit_tol=st.fit_tol)
-    min_area = max(16, int(0.0002 * masks[0].size))
+    min_area = max(16, int(0.0002 * (frame_area or masks[0].size)))
     tracks = track_regions(masks, flows, min_area)
     tracks.sort(key=lambda t: (t.mode != "add", t.first))
     out: list[SolvedShape] = []

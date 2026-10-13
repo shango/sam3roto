@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Added
+- `tools/spline_real.py` (B4): the spline pipeline on a project's real SAM 3.1 masks, on a crop around the object at plate resolution, with the PRD 9 metrics, an independent slide check against KLT corners or silhouette registration, a jitter metric, overlays, a flow cache and `--set` overrides for ablations. Results and decision 0008 (proposed).
+- `TrackSettings.local_normal_only` and `TrackSettings.silhouette_prior` (off by default until decision 0008 is approved): local flow only across the edge, and the shape's motion from registering the key-frame mask to each frame's mask. On a textureless ELOT0191 headrest, slide p95 against KLT corners goes from 34.6 to 3.3 px.
+- `solve_object(..., frame_area=)`: masks may be crops of the plate; the 0.02% region threshold stays relative to the plate.
 - `Sam31Adapter`, the real SAM 3.1 engine adapter (B3, decision 0007, accepted): loads on a background thread (weights SHA-256, VRAM cap from PRF-G04, detector settings PRF-R10 to R13 and R16, one warm-up click), one propagation pass per object group (text groups on SAM 3.1's detector pass, clicked objects on its tracker pass), box prompts as single-object tracker corner points, window restarts by re-running the text (text objects) or by interior plus correction clicks (clicked objects), logits captured from every upstream path. GPU tests on ELOT0191 (`tests/gpu/test_sam31_adapter.py`).
 - `SamAdapter.passes` and a `concept` argument on `add_mask`; the engine runs one pass per group in each window and reads each object's text from the prompt log (`PromptLog.concept`).
 - Mask logits stored with every mask (PRD 8, PRF-R08): float16 at SAM 3.1's own 288x288, zstd, versioned blob (`store.logits`); `MaskStore.get(..., logits=True)`. New dependency `zstandard` (BSD-3, approved).
@@ -29,6 +32,9 @@
 - `export`: Cryptomatte writer (MurmurHash3_x86_32 port, uint32_to_float32, manifest metadata, 6 FLOAT rank pairs, ZIP), holdouts and layer order, per-object HALF alpha, `export_manifest.json` v1, frame range and naming templates; `sam3roto-cli export`; `tools/decode_crypto.py` (FR-EXP-01/02/06/07, docs/decisions/0003).
 
 ### Fixed
+- Spline distance fields use OpenCV's exact distance transform instead of SciPy's (same values within 4e-6 px, about 11 times faster): a person-sized shape at UHD solves at 1.7 instead of 1.0 frames/s (still below NFR-05 at that size; decision 0008 item 8).
+- Spline fit: with more corners than `max_points`, every second corner by position was kept, so the budget could go entirely to a ragged stretch of outline. The strongest corners are kept now, at most half the budget (ELOT0191 person, key frame fit IoU 0.878 to 0.986 at 32 points).
+- Spline tracker: the plate border was not an edge in the distance field, while the contour of an object cut by the frame runs along it. Those points were pulled inward and set off the drift guard on almost every frame.
 - Engine progress counted overlap frames twice in chunked propagation (done went past total); it now counts each frame once per pass.
 - SAM 3.1 on Windows (B2 spike, `engine.sam3_compat`, applied by `load_model_builder()`): attention no longer requires FlashAttention, which PyTorch's Windows wheels lack; click-only objects keep their masks on the first click and during propagation (3.1 dropped tracker masks for frames with no detector output); `start_session` no longer fails on the `offload_state_to_cpu` argument 3.1 does not take; text and box propagation no longer crash on the last frame of the window (the detector's window was one frame short). GPU tests for each, plus a CPU property test of the window bounds.
 - The engine extra pins `torchvision==0.25.0` from the cu128 index. It came in through timm as PyPI's CPU wheel, so box and text prompts failed in `roi_align` on CUDA.

@@ -6,14 +6,16 @@ from scipy import ndimage
 from spline_bench import Case, run
 
 from sam3roto.splines.flow import sample
-from sam3roto.splines.track import signed_distance
+from sam3roto.splines.track import ECC_MAX_PX, FRAME_PAD, register_silhouette, signed_distance
 
 
 def _full_signed_distance(soft: np.ndarray) -> np.ndarray:
-    inside = soft >= 0.5
+    """Full-frame reference; beyond the plate is outside the mask (B4: frame-cut outlines)."""
+    p = FRAME_PAD
+    inside = np.pad(soft >= 0.5, p)
     d_in = np.asarray(ndimage.distance_transform_edt(inside))
     d_out = np.asarray(ndimage.distance_transform_edt(~inside))
-    return np.where(inside, 0.5 - d_in, d_out - 0.5)
+    return np.where(inside, 0.5 - d_in, d_out - 0.5)[p:-p, p:-p]
 
 
 def _disc(h: int, w: int, cx: float, cy: float, r: float) -> np.ndarray:
@@ -50,3 +52,25 @@ def test_spline_solve_throughput_at_2k() -> None:
     r = run(Case("car", "rotate", True, 24, width=2048, height=1080))
     assert r.points <= 32
     assert r.fps >= 10.0, f"{r.fps:.1f} fps"
+
+
+@pytest.mark.parametrize("size", [200, 1400])  # registered at full size, and downscaled
+def test_register_silhouette_recovers_an_affine_warp(size: int) -> None:
+    """B4 silhouette prior (decision 0008): key-frame mask registered to a moved mask."""
+    import cv2
+
+    h, w = size + 200, size + 300
+    key = np.zeros((h, w), np.float32)
+    pts = np.array([[0.2, 0.1], [0.8, 0.15], [0.95, 0.6], [0.6, 0.95], [0.1, 0.7]]) * size + 100
+    cv2.fillPoly(key, [np.round(pts).astype(np.int32)], 1.0)
+    ang, s = np.deg2rad(3.0), 1.02
+    a = s * np.array([[np.cos(ang), -np.sin(ang)], [np.sin(ang), np.cos(ang)]])
+    centre = pts.mean(axis=0)
+    t = centre - a @ centre + [12.3 * size / 200, -7.1 * size / 200]
+    truth = np.c_[a, t]
+    moved = cv2.warpAffine(key, truth, (w, h))
+    first = np.eye(2, 3)  # the tracker warm-starts from the previous frame; here: none
+    got, iou = register_silhouette(key, moved, first)
+    err = np.linalg.norm(pts @ got[:, :2].T + got[:, 2] - (pts @ a.T + t), axis=1)
+    assert err.max() < (0.3 if size <= ECC_MAX_PX else 0.8), err
+    assert iou > 0.98

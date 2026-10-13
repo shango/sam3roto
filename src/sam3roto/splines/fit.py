@@ -60,6 +60,11 @@ def contour_from_mask(soft: np.ndarray, level: float = 0.5) -> np.ndarray:
 
 
 def _corners(c: np.ndarray, settings: FitSettings) -> list[int]:
+    return sorted(_corners_by_strength(c, settings))
+
+
+def _corners_by_strength(c: np.ndarray, settings: FitSettings) -> list[int]:
+    """Contour indices of corners, strongest turning angle first."""
     n = len(c)
     k = max(1, round(CORNER_WINDOW_PX / SAMPLE_PX))
     a = np.roll(c, k, axis=0) - c
@@ -76,7 +81,7 @@ def _corners(c: np.ndarray, settings: FitSettings) -> list[int]:
             break
         if all(min(abs(i - j), n - abs(i - j)) >= spacing for j in picked):
             picked.append(int(i))
-    return sorted(picked)
+    return picked
 
 
 def smooth_between_corners(c: np.ndarray, corners: list[int], sigma: float) -> np.ndarray:
@@ -186,10 +191,14 @@ def fit_shape(
     """Fit a closed contour (clockwise, ~1 px spacing). Returns an (N, 6) shape."""
     n = len(contour)
     target_max = exact_points or settings.max_points
-    corner_idx = _corners(contour, settings)
+    by_strength = _corners_by_strength(contour, settings)
+    corner_idx = sorted(by_strength)
     contour = smooth_between_corners(contour, corner_idx, SMOOTH_SIGMA_PX)
-    if len(corner_idx) > target_max:
-        corner_idx = sorted(corner_idx[:: max(1, len(corner_idx) // target_max)][:target_max])
+    # At most half the points are corners, the strongest, so smooth runs still get points
+    # (B4: a ragged edge took the whole budget and left a person's head with none).
+    cap = min(target_max, max(4, target_max // 2))
+    if len(corner_idx) > cap:
+        corner_idx = sorted(by_strength[:cap])
     corners = set(corner_idx)
     anchors = list(corner_idx)
     # A closed shape needs at least 4 anchors; add them in the largest gaps.
