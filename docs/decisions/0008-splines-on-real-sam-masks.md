@@ -1,6 +1,6 @@
 # 0008: Splines on real SAM 3.1 masks (B4 revisit of decision 0002)
 
-Date: 2026-10-13. Status: **proposed**. Revisits decision 0002 as it required ("must be revisited on the GPU box with real SAM 3.1 masks before thresholds are frozen"). Evidence: ELOT0191 (UHD 3840x2160, 240 frames, SAM 3.1 logits from B3), `tools/spline_real.py`, raw results in `plates/b4/` (not in git).
+Date: 2026-10-13. Status: **accepted** (all five approvals, project owner, 2026-10-13). Revisits decision 0002 as it required ("must be revisited on the GPU box with real SAM 3.1 masks before thresholds are frozen"). Evidence: ELOT0191 (UHD 3840x2160, 240 frames, SAM 3.1 logits from B3), `tools/spline_real.py`, raw results in `plates/b4/` (not in git).
 
 ## Problem
 
@@ -139,7 +139,9 @@ NFR-05 asks for 10 frames/s per 32-point shape; the test that checks it uses a s
 
 Not frozen yet: the real-shot numbers above come from one shot, and the M5 exit needs two. Once a second real shot is measured (the project owner is sending one), the plan is: tighten the synthetic gates to the new tracker's values plus margin (for example `rotate_slide_p95` 4.0 to about 1.0, `static_slide_p95` 0.75 to about 0.5), and add a `[real]` section gated by a `slow` test that runs only when `plates/` holds the shot (plates are never in git).
 
-## Approvals needed
+## Approvals (all given by the project owner, 2026-10-13)
+
+Done on approval: items 3 and 4 are the defaults (`TrackSettings`); every spline test passes and the NFR-05 bench stays at 13.3 to 17.9 frames/s at 2K. The follow-ups (approvals 2, 4 and 5) are B4 work items in `docs/BUILD_PLAN.md`.
 
 1. Make items 3 and 4 the defaults (`TrackSettings.local_normal_only`, `TrackSettings.silhouette_prior`), replacing decision 0002 items "edge-gated local flow" (tangential part) and "affine motion prior" (as the only source of the shape's motion).
 2. Follow-up for item 6: temporal logits smoothing in stage 1, measured on ELOT0191 and the second shot.

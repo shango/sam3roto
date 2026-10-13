@@ -30,13 +30,13 @@ class TrackSettings:
     affine_depth_px: float = 8.0  # interior region used for the shape's affine motion
     local_px: tuple[float, float] = (0.5, 2.0)  # local deviation blended in over this range
     edge_px: float = 2.0  # local flow trusted only this close to the mask edge
-    # B4 experiment: keep only the normal part of the local deviation from the affine
+    # Decision 0008 item 3: keep only the normal part of the local deviation from the affine
     # motion (along an edge its tangential part is the aperture problem).
-    local_normal_only: bool = False
-    # B4 experiment: register the key-frame mask to each frame's mask (affine ECC) and use
-    # that motion where the registered mask matches (IoU ramp), for textureless rigid
+    local_normal_only: bool = True
+    # Decision 0008 item 4: register the key-frame mask to each frame's mask (affine ECC) and
+    # use that motion where the registered mask matches (IoU ramp), for textureless rigid
     # objects where interior flow under-reads the motion.
-    silhouette_prior: bool = False
+    silhouette_prior: bool = True
     silhouette_iou: tuple[float, float] = (0.95, 0.98)
     refit_px: float = 2.5  # drift guard: mean contour distance
     refit_frames: int = 3

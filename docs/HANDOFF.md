@@ -1,6 +1,6 @@
 # Handoff: SAM 3 Roto build
 
-Last updated: 2026-10-13, session 9. **B3 is done and merged to `main`** (the real `Sam31Adapter`, decision 0007 accepted; M0 exit). **B4** (splines on real SAM masks, the project owner's top priority) is on branch `m5-real-masks`, ELOT0191 only for now (owner, 2026-10-13): measurements done, fixes committed, **decision 0008 proposed and waiting for the owner**; thresholds wait for the second real shot. Sessions 6 and 8 both ended in host power-offs (User32 1074, 13:35 and 14:15 on 2026-10-13); session 9 found session 8's work intact on disk, filled the last two gaps in 0008 and committed it. Branch state: see "Where things are".
+Last updated: 2026-10-13, session 9. **B3 is done and merged to `main`** (the real `Sam31Adapter`, decision 0007 accepted; M0 exit). **B4** (splines on real SAM masks, the project owner's top priority) is on branch `m5-real-masks`, ELOT0191 only for now (owner, 2026-10-13): measurements done, fixes committed, **decision 0008 accepted** (all five approvals, owner, 2026-10-13), its two tracker changes are the defaults; the approved follow-ups are in progress; thresholds wait for the second real shot. Sessions 6 and 8 both ended in host power-offs (User32 1074, 13:35 and 14:15 on 2026-10-13); session 9 found session 8's work intact on disk, filled the last two gaps in 0008 and committed it. Branch state: see "Where things are".
 
 Read in this order: this file, `docs/BUILD_PLAN.md` (status table and handoff log), `docs/decisions/0007-sam31-object-groups-and-box-prompts.md`, `docs/sam3_api_notes.md` ("How the adapter drives SAM 3.1"), `docs/decisions/0002-spline-flow-prediction.md` (B4 revisits it), then PRD 9 and 14.
 
@@ -18,12 +18,12 @@ Read in this order: this file, `docs/BUILD_PLAN.md` (status table and handoff lo
 | Untracked on purpose | `tests/fixtures/project_v1/` (A14 migration fixture, belongs on `m9-perf-schema`) |
 | Not installed here | Nuke, Silhouette, Inno Setup (A10 host tests, B6, B7: ask the user) |
 
-## What B4 found so far (decision 0008, proposed)
+## What B4 found so far (decision 0008, accepted)
 
 - **Tool:** `uv run python tools/spline_real.py PROJECT.s3r OBJ --out DIR [--reference klt|silhouette] [--anchor-radius PX] [--set field=value] [--source logits|mask] [--rekey F,F]`. Works on a crop around the object at plate resolution (resampling checked: IoU 1.0 against a full-frame upsample), caches flow in `plates/b4/_flow/`, writes `report.json` and overlays (white spline, blue SAM edge, points green under 1 px slide, yellow under 3, red above). Results of every run so far: `plates/b4/` (`abl_<obj>_<variant>`, `person_*`).
 - **No ground truth on real shots:** slide is measured against KLT corners (independent of DIS) or silhouette registration (rigid, unoccluded only). Trust a reference only where its `ref_normal_p95` is small. Headrest 3 (`obj_0003` in `ELOT0191_b3mix.s3r`) is the clean rigid case; headrest 4 is occluded by the person and headrest 2 is cut by the frame, so their slide numbers are not meaningful.
 - **Fixed (in code, tests):** corner budget in the fit (person key fit IoU 0.878 to 0.986 at 32 points); the frame edge as an edge of the distance field (headrest 2 needs-key 184 to 20); `solve_object(frame_area=)` for crops.
-- **Proposed (flags, off by default):** `local_normal_only` and `silhouette_prior`. Headrest 3 slide against KLT: p95 34.6 to 3.3 px, p50 5.0 to 1.1, no growth with distance from the key, needs-key 26 to 0. Synthetic ground truth: clean translate, rotate, scale slide about 5x lower; all gates pass with both on as defaults (checked with a pytest plugin that patches the defaults). Registration runs downscaled to 512 px (`ECC_MAX_PX`).
+- **Defaults since 0008 was accepted:** `local_normal_only` and `silhouette_prior`. Headrest 3 slide against KLT: p95 34.6 to 3.3 px, p50 5.0 to 1.1, no growth with distance from the key, needs-key 26 to 0. Synthetic ground truth: clean translate, rotate, scale slide about 5x lower; every spline test passes with both on; 2K bench 13.3 to 17.9 frames/s (NFR-05). Registration runs downscaled to 512 px (`ECC_MAX_PX`).
 - **Not fixed:** chatter from SAM's edges (0.9 px median per frame on a rigid headrest) makes every frame a key; fix belongs in stage 1 (temporal logits smoothing), proposed as follow-up.
 - **Logits stay** the mask source: same outline as the stored mask, half the points for the same fit.
 - **Person (one 32-point shape, gesturing):** fixes lift fit IoU mean 0.682 to 0.934; re-keys every 20 frames reach 0.957 but the worst frame drops to 0.757 and points jump at re-keys. Cause (`plates/b4/person_rekey20_diag`, script `plates/b4/rekey_diag.py`): every re-key fell back to a full refit (points moved a median 83 to 701 px along the outline) and the 5-frame blend into it cuts across the body; outside the blends IoU is 0.972 / 0.911. Proposed: no tracker change, one object per body part; no blend into a fallback refit, bounded slide in the identity-preserving refit (0008 item 5).
@@ -43,7 +43,7 @@ Read in this order: this file, `docs/BUILD_PLAN.md` (status table and handoff lo
 ## Next steps
 
 1. Done in session 7: `m0-sam31-spike` merged to `main`. Rebase `m9-perf-schema` on `main` before A14.
-2. **B4 (top priority, `m5-real-masks`):** ELOT0191 measured, decision 0008 written (proposed). **Waiting on the owner** for its five approvals. Once approved: make `local_normal_only` and `silhouette_prior` the defaults (all gates already pass that way), then the follow-ups (re-key fallback without blend; temporal logits smoothing in stage 1; band-limited fields with an NFR-05 test at UHD). Freeze `tests/thresholds.toml` (only ever tightened) after the second real shot, which the owner is sending, with a `[real]` section gated by a `slow` test.
+2. **B4 (top priority, `m5-real-masks`):** ELOT0191 measured, decision 0008 accepted, its tracker changes are the defaults. Approved follow-ups, in this order: re-key fallback without blend plus bounded slide in the identity refit (0008 approval 5); temporal logits smoothing in stage 1 (approval 2); band-limited fields with an NFR-05 test at UHD (approval 4). Freeze `tests/thresholds.toml` (only ever tightened) after the second real shot, which the owner is sending, with a `[real]` section gated by a `slow` test.
 3. **A14 then A13** (CPU, `m9-perf-schema`): as planned in the previous handoff (project schema 2 with migration and fixture; `sam3roto.perf` schema, presets, settings store, snapshot, estimator seeded with the A4500 numbers, CLI flags, fake `engine.capabilities` / `configure` / `release_gpu`). New for A13: `Sam31Settings` in `sam3_adapter.py` and `Engine(mask_threshold, store_logits)` are where the schema values land; PRF-R16 is a Project setting; the estimator picks the chunk length (0006 item 4); warn at import above 500 frames (NFR-06).
 4. **A10:** `.rbj` writer, schema, Nuke and Silhouette importers.
 5. Then B6, A11 with B5a, A12/B7, B8.
@@ -80,7 +80,7 @@ Read in this order: this file, `docs/BUILD_PLAN.md` (status table and handoff lo
 - `0006-sam31-chunking-and-memory.md`: **accepted 2026-10-13**; item 3 replaced by 0007.
 - `0007-sam31-object-groups-and-box-prompts.md`: **accepted 2026-10-13**: object groups, box as tracker corners, window restarts, logits at 288x288.
 - `dependencies.md`: `jsonschema` (add at A10), `zstandard` (added B3), `einops`, `psutil` approved; torchvision cu128 recorded (B2).
-- `0008-splines-on-real-sam-masks.md`: **proposed** (B4), five approvals listed at its end.
+- `0008-splines-on-real-sam-masks.md`: **accepted 2026-10-13** (B4): two tracker defaults, person workflow, three follow-ups.
 - Next free decision number: **0009**. Artist GPU: RTX 5090, 32 GB (PRD 3).
 
 ## Known gaps and open issues
