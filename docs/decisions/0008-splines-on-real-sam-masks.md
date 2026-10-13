@@ -95,7 +95,18 @@ The person (`obj_0001` in `ELOT0191_b3.s3r`, clicked at 1121) is one outline abo
 | With fixes 1 and 2 and proposals 3 and 4 | 204 | 0.934 / 0.853 |
 | Same, plus a re-key every 20 frames (12 re-keys) | 143 | 0.957 / 0.757 |
 
-Re-keys every 20 frames lift the mean fit and remove 61 of the 204 flags, but the drift guard still trips two frames after a re-key (1003, 1022, 1042 in the first 60 frames, the fastest gestures). The worst frame gets worse (0.853 to 0.757) and the exported points jump at the re-keys (second difference p95 11.8 to 56.7 px), so on this shape re-keys alone are not the answer.
+Re-keys every 20 frames lift the mean fit and remove 61 of the 204 flags, but the worst frame gets worse (0.853 to 0.757) and the exported points jump at the re-keys (second difference p95 11.8 to 56.7 px). A diagnostic rerun (`plates/b4/person_rekey20_diag/diag.json`) shows why:
+
+- **Every re-key lost point identity.** The identity-preserving refit (each point projected onto the new outline) missed the outline by more than 4 px at all 12 re-keys, so each fell back to a full refit aligned by cyclic shift. A full refit puts its 32 points in different places along a 6,720 px outline, and the best cyclic shift still moves the points a median 83 to 701 px.
+- **The 5-frame blend before each re-key then cuts across the body.** It interpolates between two unrelated point layouts. All 12 worst frames lie in these blends:
+
+| Person, re-key every 20 frames | Frames | Fit IoU mean | Fit IoU min |
+| --- | --- | --- | --- |
+| Re-key frames | 12 | 0.992 | 0.985 |
+| Inside the 5-frame blends | 60 | 0.909 | 0.757 |
+| All other frames | 168 | **0.972** | **0.911** |
+
+Outside the blends the re-keys do what they should (0.934 / 0.853 without them). **Proposed (stage 5):** when a re-key falls back to a full refit, do not blend into it (a clean cut at the re-key frame instead of shapes that cut across the object); and, before falling back, let the identity-preserving refit slide each point a bounded distance along the new outline so the fallback becomes rare. Both are re-key behaviour from decision 0002, so they wait for approval (item 5 below). The drift-guard flags right after re-keys in the first 60 frames (1003, 1022, 1042) fall inside these blends too.
 
 What the overlays show: head and shoulders stay on the SAM edge over the whole shot. A hand that moves away from the body has no points of its own (it lay against the body at the key frame), so the spline cuts straight across it (frame 1180). 120 frames from the key (frame 1001) the person has turned and swung an arm wide, and the shape lags behind. Fixes 1 and 2 are what lift the fit; proposals 3 and 4 help a little (needs key 234 to 204) and do no harm on a non-rigid shape. Neither slide reference works on the person (KLT measures 21% of the points and its own normal error is 59 px), so the person is judged by fit IoU, the drift guard and the overlays.
 
@@ -134,6 +145,7 @@ Not frozen yet: the real-shot numbers above come from one shot, and the M5 exit 
 2. Follow-up for item 6: temporal logits smoothing in stage 1, measured on ELOT0191 and the second shot.
 3. Person-sized, non-rigid objects (item 5): no tracker change. The slide gates stay on rigid and hard-surface objects; a gesturing person is judged by fit IoU and the drift guard, and the documented workflow is one object per body part (M3 object split).
 4. Follow-up for item 8: band-limited distance fields and IoU, with an NFR-05 test at UHD on a person-sized shape.
+5. Re-key changes from item 5: no blend into a re-key that fell back to a full refit, and a bounded slide along the outline in the identity-preserving refit before falling back.
 
 ## Artist-facing impact
 

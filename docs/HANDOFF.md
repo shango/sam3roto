@@ -26,7 +26,7 @@ Read in this order: this file, `docs/BUILD_PLAN.md` (status table and handoff lo
 - **Proposed (flags, off by default):** `local_normal_only` and `silhouette_prior`. Headrest 3 slide against KLT: p95 34.6 to 3.3 px, p50 5.0 to 1.1, no growth with distance from the key, needs-key 26 to 0. Synthetic ground truth: clean translate, rotate, scale slide about 5x lower; all gates pass with both on as defaults (checked with a pytest plugin that patches the defaults). Registration runs downscaled to 512 px (`ECC_MAX_PX`).
 - **Not fixed:** chatter from SAM's edges (0.9 px median per frame on a rigid headrest) makes every frame a key; fix belongs in stage 1 (temporal logits smoothing), proposed as follow-up.
 - **Logits stay** the mask source: same outline as the stored mask, half the points for the same fit.
-- **Person (one 32-point shape, gesturing):** fixes lift fit IoU mean 0.682 to 0.934; re-keys every 20 frames reach 0.957 but the worst frame drops to 0.757 and points jump at re-keys (`plates/b4/person_rekey20`). Proposed: no tracker change, one object per body part (0008 item 5).
+- **Person (one 32-point shape, gesturing):** fixes lift fit IoU mean 0.682 to 0.934; re-keys every 20 frames reach 0.957 but the worst frame drops to 0.757 and points jump at re-keys. Cause (`plates/b4/person_rekey20_diag`, script `plates/b4/rekey_diag.py`): every re-key fell back to a full refit (points moved a median 83 to 701 px along the outline) and the 5-frame blend into it cuts across the body; outside the blends IoU is 0.972 / 0.911. Proposed: no tracker change, one object per body part; no blend into a fallback refit, bounded slide in the identity-preserving refit (0008 item 5).
 - **UHD speed:** person-sized shapes solve at 1.7 frames/s (NFR-05 asks 10); band-limited fields proposed as follow-up (0008 item 8).
 
 ## What B3 established
@@ -43,7 +43,7 @@ Read in this order: this file, `docs/BUILD_PLAN.md` (status table and handoff lo
 ## Next steps
 
 1. Done in session 7: `m0-sam31-spike` merged to `main`. Rebase `m9-perf-schema` on `main` before A14.
-2. **B4 (top priority, `m5-real-masks`):** ELOT0191 measured, decision 0008 written (proposed). **Waiting on the owner** for its four approvals. Once approved: make `local_normal_only` and `silhouette_prior` the defaults (all gates already pass that way), then the follow-ups (temporal logits smoothing in stage 1; band-limited fields with an NFR-05 test at UHD). Freeze `tests/thresholds.toml` (only ever tightened) after the second real shot, which the owner is sending, with a `[real]` section gated by a `slow` test.
+2. **B4 (top priority, `m5-real-masks`):** ELOT0191 measured, decision 0008 written (proposed). **Waiting on the owner** for its five approvals. Once approved: make `local_normal_only` and `silhouette_prior` the defaults (all gates already pass that way), then the follow-ups (re-key fallback without blend; temporal logits smoothing in stage 1; band-limited fields with an NFR-05 test at UHD). Freeze `tests/thresholds.toml` (only ever tightened) after the second real shot, which the owner is sending, with a `[real]` section gated by a `slow` test.
 3. **A14 then A13** (CPU, `m9-perf-schema`): as planned in the previous handoff (project schema 2 with migration and fixture; `sam3roto.perf` schema, presets, settings store, snapshot, estimator seeded with the A4500 numbers, CLI flags, fake `engine.capabilities` / `configure` / `release_gpu`). New for A13: `Sam31Settings` in `sam3_adapter.py` and `Engine(mask_threshold, store_logits)` are where the schema values land; PRF-R16 is a Project setting; the estimator picks the chunk length (0006 item 4); warn at import above 500 frames (NFR-06).
 4. **A10:** `.rbj` writer, schema, Nuke and Silhouette importers.
 5. Then B6, A11 with B5a, A12/B7, B8.
@@ -80,7 +80,7 @@ Read in this order: this file, `docs/BUILD_PLAN.md` (status table and handoff lo
 - `0006-sam31-chunking-and-memory.md`: **accepted 2026-10-13**; item 3 replaced by 0007.
 - `0007-sam31-object-groups-and-box-prompts.md`: **accepted 2026-10-13**: object groups, box as tracker corners, window restarts, logits at 288x288.
 - `dependencies.md`: `jsonschema` (add at A10), `zstandard` (added B3), `einops`, `psutil` approved; torchvision cu128 recorded (B2).
-- `0008-splines-on-real-sam-masks.md`: **proposed** (B4), four approvals listed at its end.
+- `0008-splines-on-real-sam-masks.md`: **proposed** (B4), five approvals listed at its end.
 - Next free decision number: **0009**. Artist GPU: RTX 5090, 32 GB (PRD 3).
 
 ## Known gaps and open issues
