@@ -2,6 +2,8 @@
 
 Last updated: 2026-10-12, end of session 3 (first Windows session). **The next session continues on this Windows GPU box with B2, the SAM 3.1 spike**, once the user has installed NVIDIA driver 597.16. Read this first, then `docs/BUILD_PLAN.md` (status table + handoff log), `docs/sam3_api_notes.md`, then the PRD sections for the work you pick up.
 
+**New in v1.1 (2026-10-13, merged from `main`).** The app gets a second mode, 3D Object (`docs/PRD_3D.md`): image sequence or video in, SAM 3.1 masks from the existing engine, view selection, SAM 3D Objects / MV-SAM3D reconstruction in a separate 3D worker runtime, GLB/OBJ/PLY/camera exports. Both modes get a Performance tab driven by one settings schema (`docs/PERFORMANCE.md`). Decision 0005 is **proposed**: ask the user to sign it off before C0. Decision 0004 (LTX matte pass, proposed) also arrived with this merge. Roto Phase B order is unchanged. This box (A4500, 20 GB) cannot run B3a or C0: both need a 32 GB card.
+
 ## Where things are
 
 | Item | Value |
@@ -37,12 +39,14 @@ Last updated: 2026-10-12, end of session 3 (first Windows session). **The next s
    - Model frames for ELOT0191 at 2048x1152 (built by the engine's model-frame cache, PRD 6), `start_session` on the JPEG folder, then a point prompt, a box prompt (upstream wants xywh, relative coords by default) and a text prompt, then `propagate_in_video` over at least 100 frames.
    - Record: model load time, peak VRAM (`torch.cuda.max_memory_allocated`, and also `nvidia-smi`), single-frame prompt latency (NFR-03), propagation fps for 1 and 4 objects (NFR-04), every `outputs` key with shape and dtype, and whether logits are reachable (PRD 8 stores float16 logits at 1/4 res).
    - Note: `sam3/model/sam3_multiplex_base.py` calls `torch.cuda.get_device_properties(0)` at import time, so some sam3 imports need a GPU.
-3. **Chunk seeding (open, blocks B3 design):** PRD 7 seeds each chunk window with `add_mask`. The SAM 3.1 multiplex model rejects the predictor's `add_mask` request (`NotImplementedError`). Test whether `Sam3VideoTrackingMultiplexDemo.add_new_masks(inference_state, frame_idx, obj_ids, masks)` can be reached through the `Sam3MultiplexTracking` wrapper's state; otherwise compare seeding by points or box from the previous mask, or no chunking with `offload_state_to_cpu` / `evict_cached_frame_outputs` if memory allows 240+ frames. Write `docs/decisions/0004-...md`, explain it in plain language, and get the user's sign-off before B3.
+3. **Chunk seeding (open, blocks B3 design):** PRD 7 seeds each chunk window with `add_mask`. The SAM 3.1 multiplex model rejects the predictor's `add_mask` request (`NotImplementedError`). Test whether `Sam3VideoTrackingMultiplexDemo.add_new_masks(inference_state, frame_idx, obj_ids, masks)` can be reached through the `Sam3MultiplexTracking` wrapper's state; otherwise compare seeding by points or box from the previous mask, or no chunking with `offload_state_to_cpu` / `evict_cached_frame_outputs` if memory allows 240+ frames. Write `docs/decisions/0006-...md` (0004 and 0005 are taken), explain it in plain language, and get the user's sign-off before B3.
 4. Fill in "Spike results (B2)" in `docs/sam3_api_notes.md`, set the NFR-03/04 numbers, update CHANGELOG and BUILD_PLAN, then merge `m0-sam31-spike` to `main`.
 5. **B3:** real `Sam31Adapter` (`src/sam3roto/engine/sam3_adapter.py`, still a stub) behind the `SamAdapter` protocol, `-m gpu` tests. Store logits with `zstandard` (approved: `uv add zstandard`), then switch export coverage to logits (decision 0003 item 4).
 6. **B4, the user's top priority:** run `solve_object` on real SAM masks from ELOT0191 and at least one more shot; revisit every item of decision 0002 before freezing `tests/thresholds.toml`.
 7. **A10:** `.rbj` writer, `schemas/rbj_v1.schema.json` (`jsonschema` approved), Nuke and Silhouette importers. Host testing needs Nuke and Silhouette on this box.
-8. Then B6 (Cryptomatte gizmo pick check, decision 0003 item 5), A11 UI, A12/B7 installer, B8 pilot.
+8. **A13 + A14 (CPU, any machine, can slot in any time):** `sam3roto.perf` schema, presets, settings store, snapshot, estimator, CLI flags, fake-engine `engine.capabilities` / `configure` / `release_gpu` (PERFORMANCE 4-13); project schema 2 + migration + fixture (PRD 8, PRD_3D 8). Extend `tests/unit/test_import_rules.py` for `perf`, `recon`, `io.media`, `engine3d` (PRD_3D 4). Record the B2 measurements so they can seed `perf/profiles/` (this box gives an A4500 profile; the 5090 profile comes later).
+9. Then B6 (Cryptomatte gizmo pick check, decision 0003 item 5), A11 UI with **B5a** (Performance tab from the schema, HUD, GPU arbiter, benchmark), A12/B7 installer, B8 pilot.
+10. **On a 32 GB card only:** B3a (LTX spike, decision 0004) and **C0, the 3D spike** (after the user signs off decision 0005): read PRD_3D 3, 7, 14 and decision 0005 first. Separate 3D runtime (never touch the Roto venv). Upstream pins torch 2.5.1 + cu121, which has no sm_120 kernels: use a cu128 torch and build pytorch3d, kaolin, spconv, gsplat into a wheelhouse. Install MV-SAM3D at `abb04b5` (ships its own patched `sam3d_objects`) and DA3 at `3d835ec` with **DA3-BASE** (Apache). Do not install nvdiffrast, pymeshfix or bpy; apply patches 1-3, try patch 4. Run the example scene single view and 8 views; record peak VRAM and time per stage; write `docs/sam3d_api_notes.md`. Report to the user before C2. C1 (CPU) can start any time after A14.
 
 ## Done (all sessions)
 
@@ -62,7 +66,10 @@ Last updated: 2026-10-12, end of session 3 (first Windows session). **The next s
 - `0002-spline-flow-prediction.md`: signed off; **revisit on real masks in B4.**
 - `0003-export-semantics.md`: holdouts, layer order, mask coverage until logits, manifest stores pixel-float bits (user-approved for Nuke), name freezing deferred to A11.
 - `dependencies.md`: `jsonschema`, `zstandard`, `einops`, `psutil` approved; sam3's transitive dependencies and the numpy override recorded.
-- **Pending:** 0004 chunk seeding on SAM 3.1 (after the spike).
+- `0004-ltx-alpha-gen-matte.md`: **proposed.** Hybrid: SAM 3.1 keeps selection, tracking, splines and Cryptomatte IDs; LTX-2.5 Alpha Gen adds soft-edge coverage, gated by the dilated SAM mask. Code gated on the B3a spike (32 GB card).
+- `0005-two-mode-app-3d-objects.md`: **proposed 2026-10-13, needs sign-off.** Two modes, separate 3D runtime and worker, GPU arbiter (Exclusive default), performance schema, license exclusions (nvdiffrast, pymeshfix/MeshFix, bpy, CC BY-NC DA3 weights). Pending dependency rows in `dependencies.md`.
+- LTX-2.5 weights (LTX-2.x Community License) approved 2026-10-12. Artist GPU: RTX 5090, 32 GB (PRD 3).
+- **Pending:** 0006 chunk seeding on SAM 3.1 (after the spike). Numbers 0004 and 0005 are taken.
 
 ## Known gaps and open issues
 

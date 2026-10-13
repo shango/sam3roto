@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- Docs, PRD v1.1: 3D Object mode spec (`docs/PRD_3D.md`: SAM 3D Objects, MV-SAM3D, optional Depth Anything 3), performance controls spec for both modes (`docs/PERFORMANCE.md`: presets, VRAM estimator, schema-driven Performance tab, HUD, benchmark), decision 0005 (proposed), pending and excluded 3D dependencies, build plan items A13, A14, B5a and Phase C.
 - Repo scaffold, CI on `windows-latest`, import-rules test (PRD 4).
 - `io.model_input` color transform (FR-COL-01), EXR read/write via OIIO, sequence scan with gap handling (FR-PRJ-01/02/03).
 - `tools/make_synthetic.py` v1: textured shapes, 7 motions, GT masks and material points, SAM-like noise, highlights and dark plates.
@@ -12,6 +13,7 @@
 - `engine.shutdown` RPC method (docs/decisions/0001).
 - `engine` extra on Windows: sam3 pinned to upstream commit `0570b3a` (SAM 3.1 multiplex), plus `einops` and `psutil` that sam3 imports without declaring. `docs/sam3_api_notes.md` records the request API and offline-loading rules.
 - `engine.sam3_compat`: `pkg_resources` stand-in (setuptools 81+ removed it; sam3 still imports it) and `load_model_builder()`, the one way to import sam3.
+- Decision 0004 (proposed): LTX-2.5 Alpha Gen soft-edge matte pass gated by SAM masks; B3a spike added to the build plan. Artist GPU set to RTX 5090, 32 GB (PRD 3).
 - `export`: Cryptomatte writer (MurmurHash3_x86_32 port, uint32_to_float32, manifest metadata, 6 FLOAT rank pairs, ZIP), holdouts and layer order, per-object HALF alpha, `export_manifest.json` v1, frame range and naming templates; `sam3roto-cli export`; `tools/decode_crypto.py` (FR-EXP-01/02/06/07, docs/decisions/0003).
 
 ### Fixed
