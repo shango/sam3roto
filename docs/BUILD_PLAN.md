@@ -31,7 +31,7 @@ Rule: no code path on Linux may import `torch` or `sam3`. The engine runs on Lin
 | A11 | PySide6 UI shell against the fake engine (offscreen Qt tests) | 11 | todo |
 | A12 | `tools/build_installer.ps1`, `installer/sam3roto.iss`, `weights.iss` drafts | 13 | todo |
 | A13 | `sam3roto.perf`: schema with field metadata, `presets.toml`, machine `settings.toml` store + migration, job snapshot + hash, VRAM estimator (pure), CLI `--preset` / `--set`, fake-engine `engine.capabilities` / `configure` / `release_gpu`, import-rules update; all CPU tests | PERFORMANCE 4-13 | todo |
-| A14 | Project schema 2 + migration + fixture (`mode`, `plate.kind`, `source_colorspace`, `performance`, `reconstructions`) | PRD 8, PRD_3D 8 | in progress (`m9-perf-schema`, from `m0-sam31-spike`); A13 next |
+| A14 | Project schema 2 + migration + fixture (`mode`, `plate.kind`, `source_colorspace`, `performance`, `reconstructions`) | PRD 8, PRD_3D 8 | done (`m9-perf-schema`, 2026-10-13); A13 next |
 
 ### Phase B - Windows, GPU (after pull)
 
@@ -70,6 +70,8 @@ Per PRD 17.2: one branch per milestone, `m<N>-<topic>`, merged to `main` when it
 Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
+
+- 2026-10-13 (session 9, A14 on `m9-perf-schema`, rebased on `main`): project schema 2 with migration 1 to 2, fixtures `project_v1` (input) and `project_v2` (golden), validation of the new fields, `rec_` ids; PRD 8 example moved to schema 2, PRD_3D 8 gains `view_mode` (FR-3D-RC-08). Next: A13 on the same branch.
 
 - 2026-10-13 (session 7): session 6 ended in a host power-off (User32 1074 at 11:25) before its commit; all B3 work was on disk and intact. Rechecked: ruff, pyright (both platforms), CPU 215 passed + 2 xfail, GPU 16 passed in one run on the final code. B3 committed and `m0-sam31-spike` merged to `main` (M0 exit, owner's go-ahead). Decision 0004 gained "No artist prep" (owner: LTX frame counts and sizes are automated). B4 starts on `m5-real-masks`, ELOT0191 only for now.
 

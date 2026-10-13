@@ -1,4 +1,4 @@
-"""Project model and `project.json` (PRD 8)."""
+"""Project model and `project.json` (PRD 8; schema 2 additions: PRD_3D 8, PERFORMANCE 2)."""
 
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -7,11 +7,23 @@ from typing import Any
 from sam3roto import __version__
 from sam3roto.core.atomic import write_json_atomic
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 PROJECT_EXT = ".s3r"
 
 # Colour-vision-deficiency friendly overlay palette (PRD 12, Accessibility). Okabe-Ito.
 PALETTE = ("#E69F00", "#56B4E9", "#009E73", "#F0E442", "#0072B2", "#D55E00", "#CC79A7")
+
+MODES = ("roto", "3d")
+PLATE_KINDS = ("exr_sequence", "image_sequence", "movie")
+SOURCE_COLORSPACES = ("lin_srgb", "srgb_display")  # PRD 6 path, or resize only
+VIEW_MODES = ("multi", "single")  # FR-3D-RC-08
+SCALE_AXES = ("height", "width", "depth")  # FR-3D-EX-05
+PIVOTS = ("bottom_center", "center", "origin")
+
+
+def _choice(value: Any, allowed: tuple[str, ...], what: str) -> None:
+    if value not in allowed:
+        raise ValueError(f"{what} must be one of {', '.join(allowed)}, not {value!r}")
 
 
 @dataclass
@@ -46,9 +58,14 @@ class PlateInfo:
     data_window: list[int] = field(default_factory=list)
     display_window: list[int] = field(default_factory=list)
     rgb_source: str = "R,G,B"
-    colorspace: str = "lin_srgb"
+    kind: str = "exr_sequence"
+    source_colorspace: str = "lin_srgb"
     hold_missing: bool = False
     fps: float = 24.0
+
+    def __post_init__(self) -> None:
+        _choice(self.kind, PLATE_KINDS, "plate.kind")
+        _choice(self.source_colorspace, SOURCE_COLORSPACES, "plate.source_colorspace")
 
 
 @dataclass
@@ -61,14 +78,78 @@ class ColorBlock:
 
 
 @dataclass
+class ModePerformance:
+    """Preset and output-affecting overrides for one mode (PERFORMANCE 2). Preset names and
+    override keys are validated by `sam3roto.perf`, not here."""
+
+    preset: str = "balanced"
+    overrides: dict[str, Any] = field(default_factory=dict)
+
+
+def _default_performance() -> dict[str, ModePerformance]:
+    return {m: ModePerformance() for m in MODES}
+
+
+@dataclass
+class ReconScale:
+    axis: str
+    value: float  # cm
+
+    def __post_init__(self) -> None:
+        _choice(self.axis, SCALE_AXES, "scale_cm.axis")
+
+
+@dataclass
+class ReconExport:
+    """FR-3D-EX-05: applied at export, never to the stored result."""
+
+    scale_cm: ReconScale | None = None  # None: the result's own relative scale
+    pivot: str = "bottom_center"
+
+    def __post_init__(self) -> None:
+        _choice(self.pivot, PIVOTS, "export.pivot")
+
+
+@dataclass
+class ReconInfo:
+    """One reconstruction (PRD_3D 8); its versions live in `recon/<id>/v<NNN>/`."""
+
+    id: str
+    name: str
+    obj: str
+    views: list[int] = field(default_factory=list)
+    view_mode: str = "multi"
+    active_version: int | None = None
+    export: ReconExport = field(default_factory=ReconExport)
+
+    def __post_init__(self) -> None:
+        _choice(self.view_mode, VIEW_MODES, "view_mode")
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "ReconInfo":
+        export = dict(d.get("export", {}))
+        scale = export.get("scale_cm")
+        export["scale_cm"] = ReconScale(**scale) if scale else None
+        return cls(**{**d, "export": ReconExport(**export)})
+
+
+@dataclass
 class Project:
     plate: PlateInfo
     color: ColorBlock = field(default_factory=ColorBlock)
     objects: list[ObjectInfo] = field(default_factory=list)
     layer_order: list[str] = field(default_factory=list)  # front to back
     model: dict[str, str] = field(default_factory=lambda: {"name": "sam3.1", "weights_sha256": ""})
+    mode: str = "roto"  # last workspace used, UI state only
+    performance: dict[str, ModePerformance] = field(default_factory=_default_performance)
+    reconstructions: list[ReconInfo] = field(default_factory=list)
     schema_version: int = SCHEMA_VERSION
     app_version: str = __version__
+
+    def __post_init__(self) -> None:
+        _choice(self.mode, MODES, "mode")
+        for m in self.performance:
+            _choice(m, MODES, "performance mode")
 
     def object(self, obj_id: str) -> ObjectInfo:
         for o in self.objects:
@@ -92,6 +173,24 @@ class Project:
         self.layer_order.insert(0, oid)
         return obj
 
+    def next_recon_id(self) -> str:
+        nums = [int(r.id.removeprefix("rec_")) for r in self.reconstructions]
+        return f"rec_{max(nums, default=0) + 1:04d}"
+
+    def add_reconstruction(self, obj_id: str, name: str | None = None) -> ReconInfo:
+        """A new reconstruction of an object, named after it by default (made unique)."""
+        base = self.object(obj_id).name
+        names = {r.name for r in self.reconstructions}
+        if name is None:
+            name, k = base, 2
+            while name in names:
+                name, k = f"{base}_{k}", k + 1
+        elif name in names:
+            raise ValueError(f"reconstruction name {name!r} already used")
+        rec = ReconInfo(self.next_recon_id(), name, obj_id)
+        self.reconstructions.append(rec)
+        return rec
+
     def remove_object(self, obj_id: str) -> None:
         self.objects = [o for o in self.objects if o.id != obj_id]
         self.layer_order = [i for i in self.layer_order if i != obj_id]
@@ -100,8 +199,8 @@ class Project:
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
-        order = ["schema_version", "app_version", "model", "plate", "color", "objects"]
-        return {k: d[k] for k in [*order, "layer_order"]}
+        order = ["schema_version", "app_version", "mode", "model", "plate", "color", "performance"]
+        return {k: d[k] for k in [*order, "objects", "layer_order", "reconstructions"]}
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "Project":
@@ -118,6 +217,10 @@ class Project:
             objects=objects,
             layer_order=list(d.get("layer_order", [])),
             model=dict(d.get("model", {})),
+            mode=d["mode"],
+            performance=_default_performance()
+            | {m: ModePerformance(**v) for m, v in d["performance"].items()},
+            reconstructions=[ReconInfo.from_dict(r) for r in d["reconstructions"]],
             schema_version=d["schema_version"],
             app_version=d.get("app_version", __version__),
         )

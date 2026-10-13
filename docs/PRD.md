@@ -359,23 +359,27 @@ shot_name.s3r/
 
 ```json
 {
-  "schema_version": 1,
-  "app_version": "1.0.0",
+  "schema_version": 2,
+  "app_version": "1.1.0",
+  "mode": "roto",
   "model": {"name": "sam3.1", "weights_sha256": "..."},
   "plate": {
     "pattern": "D:/shots/sh010/plate/sh010_plate.####.exr",
     "first": 1001, "last": 1120,
     "width": 2048, "height": 1152, "pixel_aspect": 1.0,
     "data_window": [0, 0, 2047, 1151], "display_window": [0, 0, 2047, 1151],
-    "rgb_source": "R,G,B", "colorspace": "lin_srgb"
+    "rgb_source": "R,G,B", "kind": "exr_sequence", "source_colorspace": "lin_srgb",
+    "hold_missing": false, "fps": 24.0
   },
   "color": {"w": 0.9, "ev": 0.0, "knee": 0.8, "gain": 1.73, "long_edge": 2048},
+  "performance": {"roto": {"preset": "balanced", "overrides": {}}, "3d": {"preset": "balanced", "overrides": {}}},
   "objects": [
     {"id": "obj_0001", "name": "car_1", "color": "#E8743B", "visible": true,
      "locked": false, "holdouts": ["obj_0003"], "key_frame": 1001,
-     "rekey_frames": [], "spline": {"max_points": 32, "fit_tol": 1.0, "key_tol": 0.5}}
+     "rekey_frames": [], "spline": {"max_points": 32, "fit_tol": 1.0, "key_tol": 0.5, "smoothing": true}}
   ],
-  "layer_order": ["obj_0003", "obj_0001"]
+  "layer_order": ["obj_0003", "obj_0001"],
+  "reconstructions": []
 }
 ```
 
@@ -409,7 +413,7 @@ The current mask for (obj, frame) is the highest version. Undoing a propagation 
 
 **Logits (decision 0007).** Stored as SAM 3.1 makes them (288x288 float16 covering the whole frame, about 6 times smaller than 1/4 resolution of a UHD plate, same information) and upsampled on read exactly as SAM 3.1 does (bilinear, half-pixel centres). Blob layout (`sam3roto.store.logits`, version byte 1): zstd of magic `S3LG`, version, height and width (uint16), then float16 values in row order. The PRF-R09 threshold and export coverage (PRD 10.1 a) read them.
 
-**Schema version 2 (v1.1).** `project.json` gains `mode`, `plate.kind`, `plate.source_colorspace`, a `performance` block (preset and overrides per mode, PERFORMANCE 2) and `reconstructions` (PRD_3D 8). Migration 1 to 2 with a fixture, per the rules below.
+**Schema version 2 (v1.1).** `project.json` gains `mode`, `plate.kind`, `plate.source_colorspace`, a `performance` block (preset and overrides per mode, PERFORMANCE 2) and `reconstructions` (PRD_3D 8). Migration 1 to 2 with a fixture, per the rules below (`tests/fixtures/project_v1/` migrates to exactly `tests/fixtures/project_v2/`). Schema 1's `plate.colorspace` was never read; its value moves to `plate.source_colorspace`.
 
 **Versioning rules**
 
