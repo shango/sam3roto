@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- `tools/sam3_spike.py`: B2 spike on a real plate (load, prompt latency, propagation fps and VRAM for 1 and 4 objects, determinism, box and text prompts, chunk seeding, offload, detector batch, 500-frame memory). Saves results after every step and keeps going past a failed step. First results in `docs/sam3_api_notes.md` (A4500: 3.1 fps for 1 object, 1.9 fps for 4 at 2048x1152; clicks 0.65 s on a new frame, 0.04 s refine).
 - Decision 0005 (two modes, separate 3D runtime, license exclusions) accepted by the project owner.
 - Docs, PRD v1.1: 3D Object mode spec (`docs/PRD_3D.md`: SAM 3D Objects, MV-SAM3D, optional Depth Anything 3), performance controls spec for both modes (`docs/PERFORMANCE.md`: presets, VRAM estimator, schema-driven Performance tab, HUD, benchmark), decision 0005 (proposed), pending and excluded 3D dependencies, build plan items A13, A14, B5a and Phase C.
 - Repo scaffold, CI on `windows-latest`, import-rules test (PRD 4).
@@ -18,6 +19,8 @@
 - `export`: Cryptomatte writer (MurmurHash3_x86_32 port, uint32_to_float32, manifest metadata, 6 FLOAT rank pairs, ZIP), holdouts and layer order, per-object HALF alpha, `export_manifest.json` v1, frame range and naming templates; `sam3roto-cli export`; `tools/decode_crypto.py` (FR-EXP-01/02/06/07, docs/decisions/0003).
 
 ### Fixed
+- SAM 3.1 on Windows (B2 spike, `engine.sam3_compat`, applied by `load_model_builder()`): attention no longer requires FlashAttention, which PyTorch's Windows wheels lack; click-only objects keep their masks on the first click and during propagation (3.1 dropped tracker masks for frames with no detector output); `start_session` no longer fails on the `offload_state_to_cpu` argument 3.1 does not take. GPU tests for each.
+- The engine extra pins `torchvision==0.25.0` from the cu128 index. It came in through timm as PyPI's CPU wheel, so box and text prompts failed in `roi_align` on CUDA.
 - `.gitignore` covers `/models/` (a local weights folder's LICENSE was not ignored).
 - `io.exr.write_exr` wrote FLOAT when every channel asked for the same format (OIIO ignores uniform `channelformats`). All-HALF files, including `write_rgb` and synthetic plates, are now really HALF.
 

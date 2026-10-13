@@ -22,6 +22,10 @@ dependencies = [
 # upstream commit with SAM 3.1, see docs/sam3_api_notes.md.
 engine = [
     "torch==2.10.0; sys_platform == 'win32'",
+    # sam3 calls torchvision.ops.roi_align on CUDA (box and text prompts) but only
+    # gets torchvision through timm, which resolves the CPU wheel from PyPI. Pin the
+    # build that pairs with torch 2.10 and take it from the cu128 index (B2).
+    "torchvision==0.25.0; sys_platform == 'win32'",
     # torch 2.10 pairs with Triton 3.6; verify on the Windows box in B1.
     "triton-windows>=3.6,<3.7; sys_platform == 'win32'",
     "sam3; sys_platform == 'win32'",
@@ -42,6 +46,7 @@ sam3roto-cli = "sam3roto.cli:main"
 
 [tool.uv.sources]
 torch = [{ index = "pytorch-cu128", marker = "sys_platform == 'win32'" }]
+torchvision = [{ index = "pytorch-cu128", marker = "sys_platform == 'win32'" }]
 sam3 = { git = "https://github.com/facebookresearch/sam3", rev = "0570b3a5be9c4e694f23d85232fb55f4a6f1f7fc" }
 
 [tool.uv]

@@ -71,6 +71,8 @@ Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
 
+- 2026-10-13 (session 5, B2 in progress on `m0-sam31-spike`): the session 4 "crash" was an external power-off of the Shadow cloud PC, nothing broken. Driver 597.16 confirmed. Four Windows/3.1 fixes in `sam3_compat` plus the torchvision cu128 pin; clicks, box, determinism, point seeding of chunks (IoU 0.999) and offload measured (`docs/sam3_api_notes.md`). Open: text-prompt propagation crashes or OOMs; 500 frames with 4 objects does not fit 20 GB unchunked (user: shots never exceed 500 frames). Decision 0006 (chunk seeding by points, detector batch setting, VRAM cap) to write after the text fix.
+
 - 2026-10-13 (session 4 checkpoint): decision 0005 accepted by the user. CPU suite healthy (192 passed, 2 xfail). Driver 597.16 being installed (reboot); B2 resumes after `nvidia-smi` confirms it. Meanwhile A14 then A13 on `m9-perf-schema`; A14 fixture written. Plan details in HANDOFF.md.
 - 2026-10-13 (planning, no code): PRD v1.1. Two modes: Roto + 3D Object (`docs/PRD_3D.md`, SAM 3D Objects + MV-SAM3D + optional DA3). Performance controls spec for both modes (`docs/PERFORMANCE.md`). Decision 0005 proposed (needs sign-off): separate 3D runtime and worker, GPU arbiter, license exclusions (nvdiffrast, MeshFix, bpy, CC BY-NC DA3 weights). New items A13, A14, B5a, Phase C (C0-C5). Phase B order unchanged.
 - 2026-10-12 (end of session 3): `m0-sam31-spike` pushed (B1 + `pkg_resources` shim; setuptools back to 84). HANDOFF.md rewritten for the Windows box. Waiting on the user's driver update to 597.16, then B2 spike and decision 0004 (chunk seeding).

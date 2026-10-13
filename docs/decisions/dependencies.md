@@ -14,6 +14,7 @@ Runtime dependencies named in the PRD (sections 3, 4, 13). Any addition needs ap
 | scikit-image | splines (find_contours) | BSD-3 | PRD 9 |
 | PySide6 | ui | LGPL-3.0 (dynamic linking, unmodified) | PRD 11 |
 | torch 2.10.0+cu128 | engine (Windows only) | BSD-3 | PRD 3 |
+| torchvision 0.25.0+cu128 | engine (Windows only; sam3 calls `torchvision.ops.roi_align` on CUDA, arrives via timm) | BSD-3 | Already a transitive dependency; listed directly in B2 (2026-10-13) only to force the cu128 build instead of PyPI's CPU wheel |
 | triton-windows | engine (Windows only) | MIT | PRD 3 |
 | sam3 (pinned commit) | engine (Windows only) | SAM License | PRD 3 |
 | zstandard | store (mask logits, PRD 8) | BSD-3 | PRD 8; approved by the user 2026-10-12, add with `uv add zstandard` in B3 |

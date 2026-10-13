@@ -15,7 +15,8 @@ Exact upstream calls behind `SamAdapter` (PRD 7). Every sam3 call in `sam3roto.e
 
 ### Dependency notes
 
-- sam3 declares `numpy>=1.26,<2`. We override to `numpy>=2.0` (`[tool.uv] override-dependencies`). The only numpy-1-looking API in the source is `np.bool`, which numpy 2 has again. To confirm in the spike.
+- sam3 declares `numpy>=1.26,<2`. We override to `numpy>=2.0` (`[tool.uv] override-dependencies`). The only numpy-1-looking API in the source is `np.bool`, which numpy 2 has again. Confirmed in the B2 spike (numpy 2.5.4).
+- torchvision reaches sam3 only through timm, which resolves PyPI's CPU wheel on Windows. The engine extra pins `torchvision==0.25.0` from the cu128 index (B2).
 - `sam3.model_builder` does `import pkg_resources` at module level (only `resource_filename`, for the BPE vocab). setuptools 81+ removed `pkg_resources`, so `sam3roto.engine.sam3_compat` registers a stand-in backed by `importlib.resources` when the real one is missing. **Import sam3 only via `sam3_compat.load_model_builder()`**; any `import sam3...` pulls in `model_builder`, so the shim must already be in place. Tests: `tests/unit/test_sam3_compat.py`, `tests/gpu/test_sam3_import.py`.
 - sam3 pulls `timm`, `ftfy`, `regex`, `iopath`, `tqdm`, `typing_extensions`, `huggingface_hub`. Licenses are recorded in `docs/decisions/dependencies.md`.
 
@@ -33,7 +34,7 @@ Exact upstream calls behind `SamAdapter` (PRD 7). Every sam3 call in `sam3roto.e
 
 | Request `type` | Fields (defaults) | Returns |
 | --- | --- | --- |
-| `start_session` | `resource_path` (JPEG folder or MP4), `session_id` (None, a uuid4 is made), `offload_video_to_cpu` (False), `offload_state_to_cpu` (False) | `{"session_id"}` |
+| `start_session` | `resource_path` (JPEG folder or MP4), `session_id` (None, a uuid4 is made), `offload_video_to_cpu` (False), `offload_state_to_cpu` (False; 3.1 has no such mode, True raises; needs compat fix 4 below) | `{"session_id"}` |
 | `add_prompt` | `session_id`, `frame_index`, `text`, `points`, `point_labels` (1 pos, 0 neg), `clear_old_points` (True), `bounding_boxes` (**xywh**), `bounding_box_labels`, `clear_old_boxes` (True), `output_prob_thresh` (0.5), `obj_id`, `rel_coordinates` (**True: coordinates in 0..1**) | `{"frame_index", "outputs"}` |
 | `add_mask` | `session_id`, `frame_index`, `obj_id`, `mask` (bool HxW) | **Not supported by the 3.1 multiplex model** (raises `NotImplementedError`); see below |
 | `remove_object` | `session_id`, `frame_index` (0), `obj_id`, `is_user_action` (True; pass False for programmatic pruning) | `{"frame_index", "outputs"}` |
@@ -42,22 +43,83 @@ Exact upstream calls behind `SamAdapter` (PRD 7). Every sam3 call in `sam3roto.e
 | `close_session` | `session_id`, `run_gc_collect` (True), `clear_cache_threshold` | idempotent |
 | `propagate_in_video` (stream) | `session_id`, `propagation_direction` ("both", "forward", "backward"), `start_frame_index`, `max_frame_num_to_track`, `output_prob_thresh` (0.5), `force_tracker_propagation` (False), `evict_cached_frame_outputs` (False) | yields `{"frame_index", "outputs"}`; "both" runs the full forward pass then the full backward pass |
 
-`outputs` keys: `out_obj_ids`, `out_probs`, `out_boxes_xywh`, `out_binary_masks` (and `out_centers` on some paths). Shapes and dtypes: to record in the spike.
+`outputs` (measured in B2, 2048x1152 model frames, N objects): `out_obj_ids` ndarray (N,) int64, `out_probs` (N,) float32, `out_boxes_xywh` (N, 4) float32, `out_binary_masks` (N, 1152, 2048) bool, `frame_stats` (dict `num_obj_tracked`, `num_obj_dropped`; None on the click-only path). Masks come back at model-frame resolution. No logits in `outputs` (see "Logits" below).
 
-Coordinate conventions to map in the adapter: our boxes are `(x0, y0, x1, y1)` in model-frame pixels; upstream wants xywh, relative by default. Pass `rel_coordinates=False` or normalize; the spike decides which.
+Coordinate conventions: the spike sends relative coordinates (the default, `rel_coordinates=True`): points `[[x / W, y / H]]`, boxes `[x0 / W, y0 / H, (x1 - x0) / W, (y1 - y0) / H]` from our model-frame `(x0, y0, x1, y1)`. The adapter does the same.
+
+### SAM 3.1 behaviour the adapter must respect (found in B2)
+
+- **Text and box prompts reset the session** (`Sam3MultiplexTracking.add_prompt` calls `reset_state`: "since it's a semantic prompt, we start over"). Clicks made before a text or box prompt are wiped. Order: concept prompt, propagate, then clicks.
+- **Detector object ids start at 0** (`max_obj_id` starts at -1). A click with an id the detector already used refines that object. Give click objects ids above `state["tracker_metadata"]["max_obj_id"]`; the adapter maps upstream ids to our `obj_####` ids.
+- **Click-only sessions take the tracker-only ("partial") path**: no detector, no keep-alive or hotstart logic, `frame_stats` is None. They need `start_frame_index` on `propagate_in_video` ("No prompts are received" otherwise). Clicked objects report `out_probs` 1.0.
+- **Ignored in 3.1:** `output_prob_thresh` (accepted, never read) and `force_tracker_propagation` (dropped by the predictor's signature check). Do not rely on either.
+- **`evict_cached_frame_outputs` does not reduce memory** (B2: 500 frames, 4 objects, same OOM point with and without). The growth is the tracker's per-frame state, not the output cache.
+- **The detector processes `batched_grounding_batch_size` frames at once** (builder hardcodes 16, `model_builder.py:1191`). Text and box propagation at 16 needed more than 17.4 GB on the A4500. It is a plain attribute on `predictor.model`, settable after build; see the detector batch table below.
 
 ## Open: chunk seeding on SAM 3.1
 
 PRD 7 seeds each chunk window with `add_mask` from the previous window's last frame. The predictor-level `add_mask` request only works on the SAM 3 instance-interactivity model (`add_tracker_new_mask`). The 3.1 multiplex tracker has a model-level `Sam3VideoTrackingMultiplexDemo.add_new_masks(inference_state, frame_idx, obj_ids, masks)`, but the predictor does not route to it, and the predictor's model is the `Sam3MultiplexTracking` wrapper (detector plus tracker).
 
-The spike must establish one of:
+B2 results for the three candidates (window 100-239 of ELOT0191, 1 object, compared with the unchunked run):
 
-1. A supported route to `add_new_masks` through the wrapper's inference state (call it inside `SamAdapter` only), or
-2. Chunk seeding by points or a box sampled from the previous window's mask (lossy), or
-3. No chunking for 3.1 if memory allows long shots (`offload_state_to_cpu`, `evict_cached_frame_outputs`).
+1. `add_new_masks` reached through `add_sam2_new_points`: fails an upstream assertion. Not usable without deeper patching.
+2. Seeding by points: 3 interior points (distance-transform maxima of the previous mask) give mean IoU 0.9993, worst frame 0.988 (the seed frame), 0.9996 at the window end. Reproduced in two runs. Seeding by the mask's box goes through the detector and needs a smaller detector batch (OOM at 16); an earlier run hit `assert pos_pred_mask.shape[0] == 1` (`sam3_multiplex_base.py:541`).
+3. No chunking: does not fit 500 frames with 4 objects on 20 GB (OOM near frame 360 at a 17.4 GB cap), with or without `evict_cached_frame_outputs`. `offload_state_to_cpu` does not exist in 3.1.
 
-Any of these deviates from PRD 7, so it needs a decision note in `docs/decisions/` before B3 code.
+Shots never exceed 500 frames (user, 2026-10-13). Decision 0006 (to write) proposes keeping chunking with point seeding; it needs sign-off before B3.
 
 ## Spike results (B2)
 
-To fill in: GPU, driver, torch/triton versions, model load time, peak VRAM, single-frame prompt latency (NFR-03), propagation fps at 2048x1152 for 1 and 4 objects (NFR-04), output shapes.
+Run 2026-10-13 with `tools/sam3_spike.py` (raw results and overlays in `plates/spike_out/`, not in git). Machine: Windows 11 (Shadow cloud PC), NVIDIA RTX A4500 20 GB (sm_86, WDDM, display attached), driver 597.16, 8 vCPU EPYC 7543P. Software: torch 2.10.0+cu128, torchvision 0.25.0+cu128, triton-windows 3.6.0, numpy 2.5.4 (the numpy 2 override works: inference runs), Python 3.12.15. Plate: ELOT0191, 240 frames, model frames 2048x1152 JPEG. `compile=False`, `use_fa3=False`.
+
+### Windows and 3.1 fixes needed before anything ran
+
+All in `sam3roto.engine.sam3_compat`, applied by `load_model_builder()`, covered by `tests/gpu/test_sam3_import.py`:
+
+1. **torchvision CUDA build.** sam3 calls `torchvision.ops.roi_align` on CUDA but gets torchvision only through timm, which resolved PyPI's CPU wheel. `pyproject.toml` now pins `torchvision==0.25.0` from the cu128 index.
+2. **Flash-only attention.** `sam3/model/decoder.py:1062` wraps attention in `sdpa_kernel(SDPBackend.FLASH_ATTENTION)`; PyTorch's Windows wheels have no FlashAttention ("No available kernel"). `widen_flash_only_sdpa` allows memory-efficient, then math, when flash is unavailable (same attention; max difference 0.0039 in bf16 on this card).
+3. **Click-only masks dropped.** `Sam3MultiplexTracking._build_sam2_output` returned `{}` for frames with no cached detector output, discarding the tracker's masks: the first click returned no object and 238 of 240 propagated frames were empty. `fix_sam2_output_cache_miss` gives it SAM 3's behaviour (`_build_tracker_output`). After the fix: 0 empty frames.
+4. **`start_session` always failed.** The predictor passes `offload_state_to_cpu`, which 3.1's `init_state` does not take. `fix_init_state_offload_kwarg` accepts the flag and refuses True.
+
+### Numbers (A4500, 2048x1152)
+
+| Measure | Value |
+| --- | --- |
+| Weights SHA-256 check | 8.5 s |
+| Model build + load | 16.4 to 26.0 s (disk cache); 3.66 GB allocated, 4.91 GB on the device |
+| `start_session` (240 frames, async loading) | 0.10 to 0.21 s |
+| First prompt in a fresh process | 1.30 s (one-time warm-up) |
+| First click on a frame (NFR-03) | 0.65 to 0.71 s (image features) |
+| Further clicks on the same frame | 0.03 to 0.045 s |
+| Box prompt | 0.63 to 0.68 s |
+| Text prompt | 0.60 to 0.67 s |
+| Propagation, 1 click object (NFR-04) | 2.9 to 3.1 fps; peak 9.7 GB allocated, 11.6 GB on the device |
+| Propagation, 4 click objects (NFR-04) | 1.9 fps; peak 13.5 GB allocated, 15.7 GB on the device |
+| Memory growth during propagation | about 10 MB/frame (1 object), 26 MB/frame (4 objects) |
+| 500 frames, 4 objects, unchunked | OOM near frame 360 at a 17.4 GB cap, with or without eviction |
+| Determinism | Two sessions, same clicks: identical masks over 40 frames (min IoU 1.0) |
+| `offload_video_to_cpu` | Works, no fps cost (2.87 fps, box + click, 60 frames) |
+
+NFR-03 (provisional goal under 1 s after session open) is met for every prompt except the first in a fresh process; the engine should run one warm-up prompt after load. Masks were visually checked on overlays: clean person matte through frame 239 including hands, all 4 click objects (person, two headrests, door speaker) held to the last frame, text "headrest" found all three headrests (0.95 to 0.96).
+
+### GPU memory on Windows
+
+Without a cap, the driver's sysmem fallback let PyTorch reserve 34 GB on the 20 GB card: frames stalled for 20 to 30 s, then a raw `CUDA error: out of memory` (`torch.AcceleratorError`) instead of a catchable OOM. `torch.cuda.set_per_process_memory_fraction((free_at_start - reserve) / total)` makes PyTorch raise `torch.OutOfMemoryError` at the cap, which PRD 7's OOM path needs. This is how the engine should enforce PRF-G04 (VRAM reserve).
+
+### Text prompts: open
+
+Text prompts work on the prompted frame ("person": 1 object, 0.96; "headrest": all 3, 0.95 to 0.96; 0.60 to 0.67 s), but **text propagation fails** on this box. Fresh session, `text="headrest"`, forward propagation of 100 frames under the 17.4 GB cap:
+
+| `batched_grounding_batch_size` | Result |
+| --- | --- |
+| 16 (builder default) | OOM (tried to allocate 1.27 GiB) |
+| 8 | OOM (648 MiB) |
+| 4 | `RuntimeError` in `video_tracking_multiplex.py:1322` (`current_vision_feats[-1].expand(-1, B, -1)` with a zero-size batch dim) |
+
+The same zero-size crash happened in run 3 at batch 16 without a cap. Text concept prompts (FR-SEG) are blocked until it is fixed. Batches 2 and 1 were not reached. The log's progress bar showed 0/100 at the crash, but the generator yields in batches after a 15-frame hotstart, so the failing frame is not known.
+
+**Suspected cause (code reading, not yet tested):** an off-by-one at the end of the batched detector's window. `sam3_multiplex_tracking.py:295-297` processes frames `start..start+max` inclusive, while `sam3_multiplex_detector.py:728-731` treats `start+max` as exclusive. On the last frame the cached chunk is one frame short and the feature slice at `sam3_multiplex_detector.py:921` comes back empty. The box run in this spike did not hit it because the click added after the box switched it to the per-frame path. Next: test with `max_frame_num_to_track` reaching the last frame of the folder, then a compat fix that makes the detector window inclusive.
+
+### Logits
+
+Not yet probed: the probe's text half hits the crash above. To redo once text propagation works.
