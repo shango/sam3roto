@@ -1,8 +1,10 @@
 # SAM 3 Roto
 
-Internal Windows desktop app (PySide6) for AI rotoscoping. Input: linear sRGB EXR sequence. A model-input color transform feeds SAM 3.1, which segments and tracks objects (click, box, or text concept prompts). Outputs: Cryptomatte EXRs, per-object alpha, and temporally stable editable splines imported into Nuke and Silhouette via a `.rbj` file.
+Internal Windows desktop app (PySide6) with two modes. **Roto mode** (AI rotoscoping): input linear sRGB EXR sequence. A model-input color transform feeds SAM 3.1, which segments and tracks objects (click, box, or text concept prompts). Outputs: Cryptomatte EXRs, per-object alpha, and temporally stable editable splines imported into Nuke and Silhouette via a `.rbj` file.
 
-**Source of truth: `docs/PRD.md` (SAM 3 Roto: Build PRD v1.0).** Read the sections for the current milestone before writing code. If the PRD is wrong or impossible, write a note in `docs/decisions/` and ask before deviating.
+**3D Object mode** (v1.1): image sequence or video in; the same SAM 3.1 engine masks the object; the app picks views; a separate 3D worker runs SAM 3D Objects (one view) or MV-SAM3D (several views), optionally with Depth Anything 3; outputs GLB, OBJ, splat PLY and cameras.
+
+**Source of truth: `docs/PRD.md` (Build PRD v1.1)** for shared and Roto behavior, **`docs/PRD_3D.md`** for 3D Object mode, **`docs/PERFORMANCE.md`** for every performance setting (both modes). Read the sections for the current milestone before writing code. If the PRD is wrong or impossible, write a note in `docs/decisions/` and ask before deviating.
 
 **Status and handoff: `docs/BUILD_PLAN.md`.** Read its status table and handoff log first when resuming; update both after each chunk of work.
 
@@ -34,7 +36,21 @@ Internal Windows desktop app (PySide6) for AI rotoscoping. Input: linear sRGB EX
 - Anchors: frames with a user prompt are never overwritten by propagation.
 - Chunking: windows of `chunk_len` (default 200) with 10-frame overlap, seeded by mask prompts; OOM halves `chunk_len` and retries once.
 - Storage: `project.json` (atomic writes), append-only `prompts.jsonl`, `masks.sqlite` (WAL, versioned COCO RLE). Coordinates: plate pixels, top-left origin, y down.
-- Import rules (enforced by test): `core`, `store`, `io`, `splines`, `export` never import Qt or torch.
+- Import rules (enforced by test): `core`, `store`, `io`, `splines`, `export`, `perf`, `recon` never import Qt or torch. Only `engine` imports sam3; only `engine3d` imports sam3d_objects, depth_anything_3, pytorch3d, kaolin, spconv, gsplat. `engine` and `engine3d` never import each other.
+
+## Performance controls (PERFORMANCE.md)
+
+- Every tunable is declared once in `sam3roto.perf.schema` (label, help, range, apply scope `live` / `next_job` / `restart`, level machine / project, preset values). The Performance tab, CLI flags and `engine.configure` are generated from it. Never add an ad-hoc setting elsewhere.
+- Output-affecting settings live in the project; speed-only settings in `%LOCALAPPDATA%\SAM3Roto\settings.toml`. Every job stores a full settings snapshot.
+- Before any GPU job, the VRAM estimator checks the budget; over budget returns `E_VRAM_BUDGET`. Preset values marked provisional are replaced by M0 / C0 measurements, with a changelog note.
+
+## 3D Object mode (PRD_3D.md, decision 0005)
+
+- Separate GPU worker `sam3roto.engine3d` in its own bundled runtime (`{app}\runtime3d\`). It must never share a venv with the Roto engine or change the torch 2.10.0 pin.
+- All upstream calls go through `ReconAdapter`; `FakeReconAdapter` for CPU tests.
+- GPU arbiter: Exclusive residency by default; one worker holds weights at a time (SAM 3D Objects needs 32 GB).
+- License guard: no nvdiffrast, no pymeshfix/MeshFix, no bpy, no CC BY-NC DA3 weights (LARGE, GIANT, NESTED) without written approval. Use `rendering_engine="pytorch3d"`, DA3-BASE or DA3-SMALL. 3D dependencies are **pending approval** in `docs/decisions/dependencies.md`.
+- C0 (Windows spike on the 5090) gates all other 3D work except CPU-only C1.
 
 ## Color transform, model input only (PRD section 6)
 
@@ -72,10 +88,11 @@ Markers: none (CI, CPU), `gpu`, `nuke`, `silhouette`, `slow`. `tools/make_synthe
 ## Repo layout
 
 ```
-docs/ (PRD.md, sam3_api_notes.md, pilot.md, decisions/)  schemas/
-src/sam3roto/{core,store,io,rpc,engine,splines,export,ui}/
+docs/ (PRD.md, PRD_3D.md, PERFORMANCE.md, sam3_api_notes.md, sam3d_api_notes.md, pilot.md, decisions/)  schemas/
+src/sam3roto/{core,store,io,rpc,engine,splines,export,ui,perf,recon,engine3d}/
+third_party/patches/ (vendored MV-SAM3D patches, PRD_3D 7)
 hosts/{nuke/sam3roto_nuke,silhouette/sam3roto_sfx}/
-tools/ (make_synthetic.py, build_installer.ps1, decode_crypto.py)
+tools/ (make_synthetic.py, build_installer.ps1, build_runtime3d.ps1, decode_crypto.py)
 installer/ (sam3roto.iss, weights.iss, assets/)
 tests/ (unit, golden, gpu, hosts, thresholds.toml)
 pyproject.toml  uv.lock  CHANGELOG.md
@@ -85,7 +102,7 @@ pyproject.toml  uv.lock  CHANGELOG.md
 
 - Phase A on a Linux box with no GPU: everything CPU-only. The engine runs there with `FakeSamAdapter` (`--adapter fake`, driven by synthetic ground truth), on a Unix socket instead of `AF_PIPE`. Linux is a dev convenience only, never a v1 target.
 - Phase B on the Windows GPU box: `uv sync --extra engine`, SAM 3.1 spike, real `Sam31Adapter`, GPU/host tests, installer.
-- Only `sam3roto.engine` may import torch, sam3 or triton; `ui` never imports `engine` (it spawns `python -m sam3roto.engine`).
+- Only `sam3roto.engine` may import torch, sam3 or triton; `ui` never imports `engine` (it spawns `python -m sam3roto.engine`). Same for `engine3d`, spawned with the 3D runtime's python. On Linux, `engine3d` runs with `--adapter fake`.
 
 ## Commands
 

@@ -1,8 +1,10 @@
-# SAM 3 Roto: Build PRD v1.0
+# SAM 3 Roto: Build PRD v1.1
 
-Oct 12, 2026 · @Shannon
+Oct 12, 2026 · @Shannon · v1.1 Oct 13, 2026: two modes (decision 0005)
 
 This is the build specification for Claude Code. It turns linear sRGB EXR plates into SAM 3.1 object mattes, Cryptomatte EXRs, and temporally stable Nuke and Silhouette roto splines, as an internal Windows desktop app. Where this document and earlier notes disagree, this document wins.
+
+**v1.1: two modes.** The app now has a Roto mode (this document) and a 3D Object mode (`docs/PRD_3D.md`), sharing project, viewer, timeline, SAM 3.1 engine and installer. Performance controls for both modes are specified in `docs/PERFORMANCE.md`. This document stays the source of truth for everything shared and for Roto; `PRD_3D.md` wins on 3D-specific behavior and `PERFORMANCE.md` on performance settings. Decision record: `docs/decisions/0005-two-mode-app-3d-objects.md`.
 
 ## 1. Overview
 
@@ -14,6 +16,8 @@ This is the build specification for Claude Code. It turns linear sRGB EXR plates
 2. Selects objects by click, box, or text concept (SAM 3.1 partitions every instance into layers).
 3. Propagates and corrects mattes across the shot.
 4. Exports Cryptomatte EXRs, per-object alpha, and editable, temporally stable splines into Nuke and Silhouette.
+
+In 3D Object mode (v1.1, `docs/PRD_3D.md`) the same selected and tracked object is reconstructed as a 3D mesh and Gaussian splat from one or several frames.
 
 **Users.** Internal compositors and roto artists who know Nuke or Silhouette. They are not expected to know Python or ML.
 
@@ -43,12 +47,14 @@ v1 is a single-shot, single-user, local-GPU tool. It is built so that v2 feature
 - Mask cleanup, then stable spline generation (track-then-fit).
 - Exports: Cryptomatte EXR, per-object alpha EXR, `.rbj` spline file, Nuke importer, Silhouette importer.
 - Inno Setup installer, offline after install.
+- Performance controls with presets, VRAM budget check and benchmark, for both modes (`docs/PERFORMANCE.md`).
+- 3D Object mode (`docs/PRD_3D.md`), built in Phase C after its Windows spike.
 
 **Out of v1**
 
 - Editing splines inside the app (artists edit in Nuke or Silhouette).
 - Soft-edge matting for hair and motion blur.
-- Movie files, DPX, log or ACES input.
+- Movie files, DPX, log or ACES input in Roto mode (3D Object mode accepts movies and image sequences, PRD_3D 2).
 - After Effects and Mocha exports.
 - Multi-shot batch, render farm, or network use.
 - macOS, Linux, AMD, CPU inference.
@@ -105,6 +111,8 @@ Only the engine touches the GPU; everything below `masks.sqlite` is CPU work in 
 | UI | Job runner (QThreadPool, 1) | CPU jobs: cleanup, spline solve, exports. Cancellable |
 | Engine (`sam3roto.engine`) | Main | RPC server loop, request dispatch |
 | Engine | Inference worker | Owns the SAM 3.1 predictor; one request at a time; checks a cancel flag between frames |
+| UI | GPU arbiter | Starts GPU workers on demand and enforces GPU residency (PERFORMANCE PRF-G02): under Exclusive, one worker holds weights at a time |
+| 3D worker (`sam3roto.engine3d`) | Main + inference worker | 3D Object mode only (PRD_3D 4, 7). Separate bundled runtime; same RPC transport |
 
 The engine starts as a child process when a project opens and is restarted automatically if it dies. Spline solving and exports run in the UI process job runner (CPU, no torch); only segmentation needs the GPU.
 
@@ -120,10 +128,14 @@ The engine starts as a child process when a project opens and is restarted autom
 | `sam3roto.splines` | Cleanup, key fit, flow, track-then-fit solver, smoothing, key reduction, metrics | core, store, io, opencv, scipy |
 | `sam3roto.export` | Cryptomatte, alpha, `.rbj` writer | core, store, io, splines |
 | `sam3roto.ui` | PySide6 app | everything except engine and torch |
+| `sam3roto.perf` | Performance schema, presets, VRAM estimator, settings storage (PERFORMANCE 12) | core |
+| `sam3roto.io.media` | Image-sequence and movie ingest for 3D mode (PRD_3D 4) | core |
+| `sam3roto.recon` | 3D reconstruction model, view selection, view folders, 3D exports (PRD_3D 4) | core, store, io, splines |
+| `sam3roto.engine3d` | 3D worker process and adapters (PRD_3D 7) | core, rpc, recon, 3D runtime packages |
 | `hosts/nuke/sam3roto_nuke` | Nuke importer (runs inside Nuke) | stdlib + `nuke` |
 | `hosts/silhouette/sam3roto_sfx` | Silhouette importer (runs inside Silhouette) | stdlib + `fx` |
 
-Import rules are enforced by a test (`tests/test_import_rules.py`) so `core`, `store`, `io`, `splines`, and `export` stay usable from MatteTrace and RotoBridge.
+Import rules are enforced by a test (`tests/test_import_rules.py`) so `core`, `store`, `io`, `splines`, `export`, `perf` and `recon` stay usable from MatteTrace and RotoBridge. `engine` and `engine3d` never import each other; `ui` imports neither.
 
 ## 5. Functional requirements
 
@@ -202,6 +214,8 @@ Every FR has an ID that tests and commits reference (`FR-SEG-03`). "Must" ships 
 | FR-APP-02 | Engine crash recovery | UI shows a banner, restarts the engine, keeps all saved masks | Must |
 | FR-APP-03 | Undo/redo for prompts, layer ops, and propagations | See section 11 | Must |
 | FR-APP-04 | Log viewer and "copy diagnostics" | Copies versions, GPU, last 500 log lines | Should |
+| FR-APP-05 | Mode switcher Roto / 3D Object | `Ctrl+1` / `Ctrl+2`; shared state kept; 3D mode shows "component not installed" if the 3D runtime is absent (PRD_3D 10) | Must |
+| FR-APP-06 | Performance tab, presets, VRAM check, HUD | All `FR-PRF-*` in `docs/PERFORMANCE.md` | Must |
 
 ## 6. Color pipeline spec
 
@@ -255,6 +269,8 @@ Then `uint8 = round(clamp(V, 0, 1) * 255)`.
 
 The engine wraps the official SAM 3.1 video predictor behind a small adapter so the rest of the app never touches sam3 APIs directly. If the upstream API changes, only `sam3roto.engine.adapter` changes.
 
+**Tunables.** Every SAM 3.1 builder and tracker setting the app exposes (compile, max objects, multiplex bucket, FlashAttention 3, thresholds, recondition interval, chunking) is specified in `docs/PERFORMANCE.md` section 6.1 and passed to the engine through `engine.configure`. The adapter reads them at `open`; settings tagged `restart` rebuild the predictor.
+
 **Upstream API (verified in README, rest confirmed in M0).** The predictor is built with `build_sam3_video_predictor()` and driven through `handle_request()` with request dicts such as `start_session` (with a `resource_path` that is a JPEG folder or MP4) and `add_prompt` (with `session_id`, `frame_index`, and a text prompt) ([sam3 README](https://github.com/facebookresearch/sam3)). Point and box prompts, propagation, object removal, and session close are shown in the SAM 3.1 notebook `examples/sam3.1_video_predictor_example.ipynb`. M0 must record the exact request names and output shapes in `docs/sam3_api_notes.md` before M1 starts.
 
 **Adapter interface (`SamAdapter`)**
@@ -295,6 +311,9 @@ class SamAdapter(Protocol):
 | `cancel` | job id | ack |
 | `object.remove` | obj | ack |
 | `session.close` | none | ack |
+| `engine.capabilities` | none | GPU, compute capability, kernels and precisions available (PERFORMANCE 10) |
+| `engine.configure` | settings dict | applied, needs_restart, rejected (PERFORMANCE 10) |
+| `engine.release_gpu` | none | ack; weights and CUDA cache freed for the GPU arbiter |
 
 | Notification | Payload |
 | --- | --- |
@@ -312,6 +331,7 @@ class SamAdapter(Protocol):
 | `E_BUSY` | Inference already running | Queue or ask to cancel |
 | `E_SESSION` | No open session | Engine reopens and retries once |
 | `E_INTERNAL` | Anything else | Banner, log, restart engine |
+| `E_VRAM_BUDGET` | Estimator predicts the job will not fit (PERFORMANCE FR-PRF-04) | Preflight dialog with a lower preset or "Run anyway" |
 
 ## 8. Project and mask storage
 
@@ -382,6 +402,8 @@ CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT, started TEXT, finished TEXT, 
 ```
 
 The current mask for (obj, frame) is the highest version. Undoing a propagation deletes the versions that job created. A cleanup command keeps only the last 3 versions per (obj, frame).
+
+**Schema version 2 (v1.1).** `project.json` gains `mode`, `plate.kind`, `plate.source_colorspace`, a `performance` block (preset and overrides per mode, PERFORMANCE 2) and `reconstructions` (PRD_3D 8). Migration 1 to 2 with a fixture, per the rules below.
 
 **Versioning rules**
 
@@ -517,12 +539,12 @@ One main window, dark theme, laid out like a compositing app so Nuke and Silhoue
 
 | Region | Contents |
 | --- | --- |
-| Top toolbar | Tool buttons (Select, Add point, Remove point, Box), concept text field + Go, Propagate menu, Splines button, Export menu |
+| Top toolbar | Mode switcher (Roto / 3D Object), tool buttons (Select, Add point, Remove point, Box), concept text field + Go, Propagate menu, Splines button, Export menu |
 | Left dock | Object list: color swatch, name, visibility eye, lock, stale/needs-key badges, drag to reorder layers |
 | Center | Viewer: plate or model view, mask overlay, spline overlay, prompt markers |
-| Right dock (tabs) | Object (name, holdouts, key frame, spline settings), Color (w, ev, knee, recompute), Shot info, Stability report |
+| Right dock (tabs) | Object (name, holdouts, key frame, spline settings), Color (w, ev, knee, recompute), Shot info, Stability report, Performance (PERFORMANCE 11) |
 | Bottom | Timeline: ruler, in/out handles, one coverage strip per visible object, playhead, transport |
-| Status bar | Engine state, model version, GPU, VRAM, job progress with cancel |
+| Status bar | Engine state, model version, GPU, performance HUD (fps, VRAM used and peak, CPU, ETA, cache; FR-PRF-07), job progress with cancel |
 
 **Viewer behavior**
 
@@ -554,7 +576,7 @@ One main window, dark theme, laid out like a compositing app so Nuke and Silhoue
 
 **Undo model.** A `QUndoStack` holds commands for prompts, layer operations, settings, and propagation jobs. Undoing a prompt appends a `remove` line to the prompt log and restores masks from the version before it. Undoing a propagation deletes the mask versions that job wrote. Undo never deletes files on disk outside `masks.sqlite` versions.
 
-**Dialogs.** New project (plate pattern, range preview, RGB source), Weights setup (path to internal share or Hugging Face token, progress, hash check), Export (type, range, objects, coverage source, naming template, destination), Preferences (cache sizes, chunk length, long-edge cap).
+**Dialogs.** New project (plate pattern, range preview, RGB source), Weights setup (path to internal share or Hugging Face token, progress, hash check), Export (type, range, objects, coverage source, naming template, destination), Preferences (machine paths: cache root, compile cache; everything performance-related lives in the Performance tab, PERFORMANCE 11).
 
 ## 12. Non-functional requirements
 
@@ -621,6 +643,7 @@ The app ships as an Inno Setup 6 installer that lays down a fully pre-built Pyth
 - Core app (required): runtime, app, launcher shortcuts (Start menu; desktop optional). The shortcut runs `{app}\python\pythonw.exe -m sam3roto` with the app icon.
 - Nuke integration (optional task): copies `sam3roto_nuke` to `{app}\hosts\nuke` and, if ticked, appends a guarded block to the user's `.nuke\menu.py` between `# >>> sam3roto` and `# <<< sam3roto` markers. Uninstall removes only that block.
 - Silhouette integration (optional task): copies the action to a scripts folder chosen on an installer page (default the studio's shared path).
+- 3D Object mode (optional component, v1.1): the separate 3D runtime `{app}\runtime3d\` (PRD_3D 12). Its weights ship in `SAM3Roto-Weights-sam3d.exe`.
 - Post-install: launches the preflight check if the user ticks "Run SAM 3 Roto".
 
 **Model weights.** Not inside the app installer. A second, internal-only Inno package `SAM3Roto-Weights-sam3.1.exe` installs the mirrored checkpoint into `%LOCALAPPDATA%\SAM3Roto\models` (or a shared read-only path) with the SAM License, and is only distributed internally. The app's weights dialog also accepts a file path or a Hugging Face token as alternatives. The app verifies SHA-256 on every launch (cached by file size and mtime).
@@ -691,6 +714,8 @@ Realistic total: 50 to 75 focused working days for one developer with Claude Cod
 | M6 Host importers | `.rbj` writer + schema, Nuke importer, Silhouette importer, round-trip tests | Round-trip IoU at least 0.99 in both hosts; artist edits imported roto without cleanup | 6 to 9 |
 | M7 Installer | Build script, `sam3roto.iss`, weights package, host-integration tasks, uninstall | Clean install, upgrade, and uninstall on a fresh workstation by a non-developer | 3 to 5 |
 | M8 Pilot and hardening | Three pilot shots, fixes, docs, v1.0 tag | Pilot notes closed or moved to v2 | 4 to 6 |
+| M9 Performance controls (v1.1) | `sam3roto.perf` schema, presets, settings storage, snapshot, estimator, Performance tab and HUD, `engine.capabilities` / `configure` / `release_gpu`, GPU arbiter, benchmark, RTX 5090 profile | All `FR-PRF-*` tests pass; estimator within 10 percent of measured peaks on the 5090 | 5 to 8 |
+| C0 to C5 3D Object mode (v1.1) | See `docs/PRD_3D.md` section 14 | See PRD_3D 14 | 26 to 42 |
 
 **Order and parallelism**
 
@@ -698,6 +723,8 @@ Realistic total: 50 to 75 focused working days for one developer with Claude Cod
 2. M2 and M5 in parallel (M5 needs only store and synthetic shots).
 3. M3 after M2; M4 after M3.
 4. M6 after M5; M7 can start any time after M2; M8 last.
+5. M9: schema, presets, estimator and storage are CPU work and can start any time; engine wiring after B3, Performance tab with M2.
+6. Phase C (3D): C0 runs on the 5090 in its own runtime and does not block Roto; C1 is CPU work; C2 to C5 after C0 passes. The 3D mode reuses M1 (engine), M2 (viewer, timeline) and M9 (performance).
 
 **Estimate assumptions.** Estimates assume no blocking surprises in the SAM 3.1 Windows install, Nuke and Silhouette licenses available on the dev machine, and test plates on hand by M0. Add 20% if the spline stability thresholds need a learned point tracker (CoTracker3) instead of DIS flow.
 
@@ -717,6 +744,8 @@ The two risks most likely to move the schedule are spline stability on real foot
 | Inno payload too large for a single file | Medium | Low | DiskSpanning; split weights into their own package |
 | Gated weights unavailable to the team | Low | High | One person with access mirrors them into the weights package |
 | License misuse (GPL code copied, NC models) | Low | High | Rules in CLAUDE.md; dependency license check in CI (`pip-licenses`) |
+| 3D stack does not build on Windows for the RTX 5090 | High | High (3D mode only) | C0 spike first; WSL2 worker fallback (PRD_3D 15); Roto unaffected |
+| Artists pick settings that run out of VRAM | Medium | Medium | VRAM estimator gate, presets, OOM fallback policy (PERFORMANCE) |
 
 **Open decisions (needed by the milestone shown)**
 
@@ -731,6 +760,8 @@ The two risks most likely to move the schedule are spline stability on real foot
 - [ ] Internal code-signing certificate available? (M7)
 - [ ] Per-machine (admin) or per-user installs as the studio default (M7)
 - [ ] Pilot artist(s) and dates (M8)
+- [ ] Sign off decision 0005: two modes, separate 3D runtime, performance schema, license exclusions (C0)
+- [ ] 3D open decisions in PRD_3D 15 (C0 to C5)
 
 ## 17. Appendix
 
@@ -739,14 +770,15 @@ The two risks most likely to move the schedule are spline stability on real foot
 ```
 sam3roto/
   CLAUDE.md
-  docs/                  PRD.md (this file), sam3_api_notes.md, pilot.md, decisions/
+  docs/                  PRD.md (this file), PRD_3D.md, PERFORMANCE.md, sam3_api_notes.md, sam3d_api_notes.md, pilot.md, decisions/
   schemas/               rbj_v1.schema.json, project_v1.schema.json
   src/sam3roto/
-    core/ store/ io/ rpc/ engine/ splines/ export/ ui/
+    core/ store/ io/ rpc/ engine/ splines/ export/ ui/ perf/ recon/ engine3d/
+  third_party/patches/   vendored patches for MV-SAM3D / sam3d_objects (PRD_3D 7)
   hosts/
     nuke/sam3roto_nuke/
     silhouette/sam3roto_sfx/
-  tools/                 make_synthetic.py, build_installer.ps1, decode_crypto.py
+  tools/                 make_synthetic.py, build_installer.ps1, build_runtime3d.ps1, decode_crypto.py
   installer/             sam3roto.iss, weights.iss, assets/
   tests/                 unit/, golden/, gpu/, hosts/, thresholds.toml
   pyproject.toml  uv.lock  CHANGELOG.md

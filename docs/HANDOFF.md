@@ -1,6 +1,8 @@
 # Handoff: SAM 3 Roto build
 
-Last updated: 2026-10-12, end of session 2 (last Linux session), plus a planning update the same evening (decision 0004, RTX 5090). **The next session runs on the Windows GPU box (Phase B).** Read this first, then `docs/BUILD_PLAN.md` (status table + handoff log), then the PRD sections for the work you pick up.
+Last updated: 2026-10-13, planning update (PRD v1.1: two modes and performance controls, decision 0005). Before that: 2026-10-12, end of session 2 (last Linux session) and decision 0004. **The next session runs on the Windows GPU box (Phase B).** Read this first, then `docs/BUILD_PLAN.md` (status table + handoff log), then the PRD sections for the work you pick up.
+
+**New in v1.1 (2026-10-13).** The app gets a second mode, 3D Object (`docs/PRD_3D.md`): image sequence or video in, SAM 3.1 masks from the existing engine, view selection, SAM 3D Objects / MV-SAM3D reconstruction in a separate 3D worker runtime, GLB/OBJ/PLY/camera exports. Both modes get a Performance tab driven by one settings schema (`docs/PERFORMANCE.md`). Decision 0005 is **proposed**: ask the user to sign it off before C0. Roto Phase B order is unchanged.
 
 ## Where things are
 
@@ -23,7 +25,10 @@ Last updated: 2026-10-12, end of session 2 (last Linux session), plus a planning
 6. **B4, the user's top priority:** run `solve_object` on real SAM masks from ELOT0191 and at least one more shot, and **revisit every item of decision 0002** (spline flow prediction, re-key) on real masks before freezing `tests/thresholds.toml`. The user considers spline stability critical to get right.
 7. **A10 (do it here, hosts are testable here):** `.rbj` writer, `schemas/rbj_v1.schema.json` (`jsonschema` approved: `uv add jsonschema`), Nuke importer `hosts/nuke/sam3roto_nuke` (test with `nuke -t`), Silhouette importer `hosts/silhouette/sam3roto_sfx` (Silhouette 2026 MCP server, offline mode). The user's priority is Nuke and Silhouette compatibility.
 8. **B6:** check every layer is pickable in Nuke's Cryptomatte gizmo, including a name whose hash needed the exponent fix (decision 0003 item 5).
-9. Then A11 UI (against the real engine, named pipes), A12/B7 installer, B8 pilot.
+9. **A13 + A14 (CPU, any machine, can slot in any time):** `sam3roto.perf` schema, presets, settings store, snapshot, estimator, CLI flags, fake-engine `engine.capabilities` / `configure` / `release_gpu` (PERFORMANCE 4-13); project schema 2 + migration + fixture (PRD 8, PRD_3D 8). Extend `tests/unit/test_import_rules.py` for `perf`, `recon`, `io.media`, `engine3d` (PRD_3D 4).
+10. **B5a with A11:** build the Performance tab from the schema, the status-bar HUD, the GPU arbiter, and the benchmark; write `perf/profiles/rtx_5090.toml` from the M0 measurements.
+11. **C0, 3D spike (5090 only, after the user signs off decision 0005):** read PRD_3D 3, 7, 14 and decision 0005 first. Build the separate 3D runtime (never touch the Roto venv). Upstream pins torch 2.5.1 + cu121, which has no sm_120 kernels: use a cu128 torch and build pytorch3d, kaolin, spconv, gsplat into a wheelhouse. Install MV-SAM3D at `abb04b5` (it ships its own patched `sam3d_objects`) and DA3 at `3d835ec` with **DA3-BASE** (Apache). Do not install nvdiffrast, pymeshfix or bpy; apply patches 1-3, try patch 4. Run the repo's example scene single view and 8 views; record peak VRAM and time per stage; write `docs/sam3d_api_notes.md` and the 3D rows of the 5090 profile. Report to the user before starting C2. If a CUDA extension will not build, write the blocker in a decision note and ask; the documented fallback is a WSL2 worker.
+12. Then A11 UI (against the real engine, named pipes), A12/B7 installer, B8 pilot; Phase C (C1 to C5) per BUILD_PLAN.
 
 ## Done
 
@@ -41,6 +46,7 @@ Last updated: 2026-10-12, end of session 2 (last Linux session), plus a planning
 - `0001-engine-shutdown.md`: added `engine.shutdown` RPC (not in PRD 7). Adopted.
 - `0002-spline-flow-prediction.md`: signed off 2026-10-12. **Revisit on real masks in B4.**
 - `0003-export-semantics.md`: holdout = A * (1 - B); alpha gets holdouts, Cryptomatte gets holdouts + layer order; mask coverage until logits exist; manifest stores the pixel float's bits (deviates from the PRD's "raw hash" wording, approved by the user for Nuke compatibility); name freezing deferred to A11.
+- `0005-two-mode-app-3d-objects.md`: **proposed 2026-10-13, needs sign-off.** Two modes, separate 3D runtime and worker, GPU arbiter (Exclusive default), performance schema, license exclusions (nvdiffrast, pymeshfix/MeshFix, bpy, CC BY-NC DA3 weights). Pending dependency rows in `dependencies.md`.
 - `0004-ltx-alpha-gen-matte.md`: **proposed.** Hybrid: SAM 3.1 keeps selection, tracking, splines and Cryptomatte IDs; LTX-2.5 Alpha Gen adds soft-edge coverage, gated by the dilated SAM mask. Code gated on the B3a spike.
 - `dependencies.md`: `jsonschema` (add in A10) and `zstandard` (add in B3) approved. LTX-2.5 weights (LTX-2.x Community License) approved 2026-10-12.
 - Artist GPU: RTX 5090, 32 GB (PRD 3).
