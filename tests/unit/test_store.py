@@ -1,11 +1,12 @@
-"""PRD 8: masks.sqlite versioning, job undo, cleanup, RLE."""
+"""PRD 8: masks.sqlite versioning, job undo, cleanup, RLE, logits; PRF-R09 threshold."""
 
 from pathlib import Path
 
 import numpy as np
 import pytest
+import zstandard
 
-from sam3roto.store import rle
+from sam3roto.store import logits, rle
 from sam3roto.store.masks import MaskStore
 
 
@@ -83,3 +84,74 @@ def test_second_connection_reads_while_open(tmp_path: Path) -> None:
 def test_bad_source(store: MaskStore) -> None:
     with pytest.raises(ValueError):
         store.put_frame(1, {"a": _mask()}, "magic", "j")
+
+
+# Logits (PRD 8: float16, zstd) --------------------------------------------------
+
+
+def test_logits_blob_roundtrip_float16() -> None:
+    a = np.random.default_rng(1).normal(0, 4, (288, 288)).astype(np.float32)
+    a[0, 0] = 1e6  # beyond float16: clipped, not inf
+    b = logits.decode(logits.encode(a))
+    assert b.shape == a.shape and b.dtype == np.float32
+    assert b[0, 0] == logits.F16_MAX
+    np.testing.assert_allclose(b[1:], a[1:], rtol=1e-3, atol=1e-3)
+
+
+def test_logits_blob_rejects_newer_version() -> None:
+    raw = logits._HEADER.pack(logits.MAGIC, logits.VERSION + 1, 1, 1) + b"\x00\x00"
+    with pytest.raises(ValueError, match="newer"):
+        logits.decode(zstandard.ZstdCompressor().compress(raw))
+    with pytest.raises(ValueError, match="not a"):
+        logits.decode(zstandard.ZstdCompressor().compress(b"XXXX" + raw[4:]))
+
+
+def test_put_frame_with_logits(store: MaskStore) -> None:
+    lg = np.linspace(-5, 5, 12 * 16, dtype=np.float32).reshape(12, 16)
+    j = store.start_job("propagate")
+    store.put_frame(1, {"a": _mask(), "b": _mask(x0=9)}, "propagate", j, None, {"a": lg})
+    rec = store.get("a", 1, logits=True)
+    assert rec is not None and rec.logits is not None
+    np.testing.assert_allclose(rec.logits, lg, atol=1e-2)
+    plain = store.get("a", 1)
+    assert plain is not None and plain.logits is None
+    other = store.get("b", 1, logits=True)
+    assert other is not None and other.logits is None
+
+
+def _bilinear_half_pixel(a: np.ndarray, h: int, w: int) -> np.ndarray:
+    """Reference for PyTorch F.interpolate(mode='bilinear', align_corners=False)."""
+
+    def coords(n_out: int, n_in: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        x = np.clip((np.arange(n_out) + 0.5) * n_in / n_out - 0.5, 0, n_in - 1)
+        i0 = np.floor(x).astype(int)
+        i1 = np.minimum(i0 + 1, n_in - 1)
+        return i0, i1, x - i0
+
+    y0, y1, fy = coords(h, a.shape[0])
+    x0, x1, fx = coords(w, a.shape[1])
+    top = a[y0][:, x0] * (1 - fx) + a[y0][:, x1] * fx
+    bot = a[y1][:, x0] * (1 - fx) + a[y1][:, x1] * fx
+    return top * (1 - fy[:, None]) + bot * fy[:, None]
+
+
+def test_upsample_matches_sam_bilinear() -> None:
+    """The engine and export reproduce SAM 3.1's own logits-to-mask upsampling."""
+    a = np.random.default_rng(2).normal(0, 3, (9, 9)).astype(np.float32)
+    up = logits.upsample(a, 36, 64)
+    np.testing.assert_allclose(up, _bilinear_half_pixel(a, 36, 64), atol=1e-4)
+    np.testing.assert_array_equal(logits.to_mask(a, 36, 64), up > 0)
+
+
+def test_threshold_and_coverage_agree() -> None:
+    """PRF-R09: the coverage 0.5 contour sits on the thresholded mask edge."""
+    assert logits.logit(0.5) == 0.0
+    a = np.random.default_rng(4).normal(0, 3, (16, 16)).astype(np.float32)
+    for thr in (0.3, 0.5, 0.7):
+        m = logits.to_mask(a, 50, 80, thr)
+        cov = logits.coverage(a, 50, 80, thr)
+        np.testing.assert_array_equal(cov > 0.5, m)
+        assert cov.dtype == np.float32 and 0.0 <= cov.min() and cov.max() <= 1.0
+    assert logits.to_mask(a, 50, 80, 0.3).sum() > logits.to_mask(a, 50, 80, 0.7).sum()
+    with pytest.raises(ValueError):
+        logits.logit(1.0)

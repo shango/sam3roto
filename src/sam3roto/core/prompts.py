@@ -73,3 +73,13 @@ class PromptLog:
     def anchors(self, obj: str) -> list[int]:
         """Sorted frames where `obj` has an active user prompt (PRD 7, Anchors)."""
         return sorted({p.frame for p in self.active() if p.obj == obj})
+
+    def concept(self, obj: str) -> str | None:
+        """Text of the concept prompt that created `obj`, while it has no active click or
+        box prompt; None otherwise. Such objects are tracked by SAM 3.1's detector pass and
+        restart a window by re-running that text (decision 0007)."""
+        mine = [p for p in self.active() if p.obj == obj]
+        if any(p.kind in ("pos_click", "neg_click", "box") for p in mine):
+            return None
+        texts = [p.data.get("text") for p in mine if p.kind == "concept"]
+        return texts[-1] if texts and texts[-1] else None

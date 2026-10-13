@@ -31,15 +31,15 @@ Rule: no code path on Linux may import `torch` or `sam3`. The engine runs on Lin
 | A11 | PySide6 UI shell against the fake engine (offscreen Qt tests) | 11 | todo |
 | A12 | `tools/build_installer.ps1`, `installer/sam3roto.iss`, `weights.iss` drafts | 13 | todo |
 | A13 | `sam3roto.perf`: schema with field metadata, `presets.toml`, machine `settings.toml` store + migration, job snapshot + hash, VRAM estimator (pure), CLI `--preset` / `--set`, fake-engine `engine.capabilities` / `configure` / `release_gpu`, import-rules update; all CPU tests | PERFORMANCE 4-13 | todo |
-| A14 | Project schema 2 + migration + fixture (`mode`, `plate.kind`, `source_colorspace`, `performance`, `reconstructions`) | PRD 8, PRD_3D 8 | todo |
+| A14 | Project schema 2 + migration + fixture (`mode`, `plate.kind`, `source_colorspace`, `performance`, `reconstructions`) | PRD 8, PRD_3D 8 | in progress (`m9-perf-schema`, from `m0-sam31-spike`); A13 next |
 
 ### Phase B - Windows, GPU (after pull)
 
 | # | Work | PRD |
 | --- | --- | --- |
-| B1 | `uv sync --extra engine` with torch 2.10.0+cu128, triton-windows, sam3 pinned commit | 3, M0 |
+| B1 | `uv sync --extra engine` with torch 2.10.0+cu128, triton-windows, sam3 pinned commit (done 2026-10-12) | 3, M0 |
 | B2 | M0 spike: SAM 3.1 on a real 2K EXR shot; write `docs/sam3_api_notes.md`; record fps and peak VRAM | M0 |
-| B3 | Real `Sam31Adapter` behind `SamAdapter`; GPU tests (`-m gpu`) | 7, 14 |
+| B3 | Real `Sam31Adapter` behind `SamAdapter`; GPU tests (`-m gpu`) (done 2026-10-13, decision 0007) | 7, 14 |
 | B3a | LTX-2.5 Alpha Gen spike (decision 0004, proposed): Alpha Gen on an ELOT0191 crop vs SAM 3.1 logits coverage; peak VRAM, time per 121-frame chunk, INT8 vs NVFP4, cached empty-prompt check, edge comparison in Nuke. **Needs an RTX 5090**, not the A4000. Build 0004 items 1 to 5 only if it wins | 2, 10.1, 0004 |
 | B4 | Revisit decision 0002 (spline flow prediction, re-key) on real SAM masks, then freeze `tests/thresholds.toml` from real measurements | 9, 14 |
 | B5 | UI end-to-end with real engine, named pipes (`AF_PIPE`), preflight | M2, M3 |
@@ -54,7 +54,7 @@ Runs in parallel with Phase B. Never changes the Roto engine runtime or the torc
 
 | # | Work | Spec | Machine | Status |
 | --- | --- | --- | --- | --- |
-| C0 | Windows spike: separate 3D runtime, cu128 torch, build pytorch3d / kaolin / spconv / gsplat for sm_120 into a wheelhouse, MV-SAM3D (`abb04b5`) + DA3-BASE (`3d835ec`) on the example scene, single view and 8 views, license-clean (no nvdiffrast, MeshFix, bpy), vendored patches 1-3, attempt patch 4 (pytorch3d UV baker), `docs/sam3d_api_notes.md`, record peak VRAM and times, 3D rows of the 5090 profile. **Report to the user before C2** | PRD_3D 3, 7, 14; decision 0005 | 5090 | todo, needs 0005 sign-off |
+| C0 | Windows spike: separate 3D runtime, cu128 torch, build pytorch3d / kaolin / spconv / gsplat for sm_120 into a wheelhouse, MV-SAM3D (`abb04b5`) + DA3-BASE (`3d835ec`) on the example scene, single view and 8 views, license-clean (no nvdiffrast, MeshFix, bpy), vendored patches 1-3, attempt patch 4 (pytorch3d UV baker), `docs/sam3d_api_notes.md`, record peak VRAM and times, 3D rows of the 5090 profile. **Report to the user before C2** | PRD_3D 3, 7, 14; decision 0005 | 5090 | todo (0005 accepted 2026-10-13) |
 | C1 | `io.media` (image sequences; movie once a decoder is approved), `recon.select`, view folder writer, `make_synthetic.py --motion orbit`, `FakeReconAdapter`, `engine3d` skeleton on the shared RPC | PRD_3D 5, 6, 7 | any | todo |
 | C2 | `MvSam3dAdapter`, `Da3Adapter`, RPC, progress, cancel, OOM fallback, versioned outputs, `sam3roto-cli recon` | PRD_3D 7, 8 | 5090 | todo |
 | C3 | 3D mode UI: mode switcher, Views / Reconstruct / Output tabs, view markers, 3D viewer (Qt Quick 3D `RuntimeLoader`) or turntable fallback | PRD_3D 10 | any + 5090 | todo |
@@ -71,8 +71,16 @@ Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
 
-- 2026-10-13 (planning, no code): PRD v1.1. Two modes: Roto + 3D Object (`docs/PRD_3D.md`, SAM 3D Objects + MV-SAM3D + optional DA3). Performance controls spec for both modes (`docs/PERFORMANCE.md`). Decision 0005 proposed (needs sign-off): separate 3D runtime and worker, GPU arbiter, license exclusions (nvdiffrast, MeshFix, bpy, CC BY-NC DA3 weights). New items A13, A14, B5a, Phase C (C0-C5). Phase B order unchanged.
+- 2026-10-13 (session 7): session 6 ended in a host power-off (User32 1074 at 11:25) before its commit; all B3 work was on disk and intact. Rechecked: ruff, pyright (both platforms), CPU 215 passed + 2 xfail, GPU 16 passed in one run on the final code. B3 committed and `m0-sam31-spike` merged to `main` (M0 exit, owner's go-ahead). Decision 0004 gained "No artist prep" (owner: LTX frame counts and sizes are automated). B4 starts on `m5-real-masks`, ELOT0191 only for now.
 
+- 2026-10-13 (session 6, B3 on `m0-sam31-spike`): B3 probes (`tools/sam3_probe_b3.py`) showed SAM 3.1 cannot mix text and clicked objects in one pass, so decision 0007 (accepted): object groups with one pass each, boxes as tracker corner points, text windows restart by re-running the text (IoU 0.995+), click windows by interior plus correction clicks (fixes a 0.42 headrest), logits stored at 288x288. Real `Sam31Adapter` (background load, VRAM cap, warm-up, autocast per thread, logits from all three upstream paths), engine passes per group, PRF-R09 via logits, export coverage from logits by default, `zstandard` added, progress overlap fix. GPU tests 9/9 on ELOT0191; CLI end to end on the real engine (M1 exit for Phase B): 240 frames, both directions, 2 windows each way, 2 min 38 s, logits reproduce masks exactly. PRD 7/8, NFR-06, PERFORMANCE 6.1 (PRF-R16 added as a Project setting), PRD_3D (single image, Single view / Multi-view switch, owner's request) updated.
+
+- 2026-10-13 (session 5, B2 in progress on `m0-sam31-spike`): the session 4 "crash" was an external power-off of the Shadow cloud PC, nothing broken. Driver 597.16 confirmed. Four Windows/3.1 fixes in `sam3_compat` plus the torchvision cu128 pin; clicks, box, determinism, point seeding of chunks (IoU 0.999) and offload measured (`docs/sam3_api_notes.md`). Text-prompt crash fixed (detector window one frame short, fix 5); text at detector batch 4: 4.4 fps, 12.5 GB. 500 frames with 4 objects does not fit 20 GB unchunked (user: shots never exceed 500 frames). Decision 0006 accepted (PRF-R09 via stored logits); next is B3.
+
+- 2026-10-13 (session 4 checkpoint): decision 0005 accepted by the user. CPU suite healthy (192 passed, 2 xfail). Driver 597.16 being installed (reboot); B2 resumes after `nvidia-smi` confirms it. Meanwhile A14 then A13 on `m9-perf-schema`; A14 fixture written. Plan details in HANDOFF.md.
+- 2026-10-13 (planning, no code): PRD v1.1. Two modes: Roto + 3D Object (`docs/PRD_3D.md`, SAM 3D Objects + MV-SAM3D + optional DA3). Performance controls spec for both modes (`docs/PERFORMANCE.md`). Decision 0005 proposed (needs sign-off): separate 3D runtime and worker, GPU arbiter, license exclusions (nvdiffrast, MeshFix, bpy, CC BY-NC DA3 weights). New items A13, A14, B5a, Phase C (C0-C5). Phase B order unchanged.
+- 2026-10-12 (end of session 3): `m0-sam31-spike` pushed (B1 + `pkg_resources` shim; setuptools back to 84). HANDOFF.md rewritten for the Windows box. Waiting on the user's driver update to 597.16, then B2 spike and decision 0004 (chunk seeding).
+- 2026-10-12 (session 3, first Windows session, RTX A4500 20 GB, EPYC 7543P): CPU checks pass on Windows (188 + 2 xfail; NFR-05 10.0-18.1 fps per shape at 2K). B1 done on `m0-sam31-spike`: sam3 pinned to `0570b3a`, numpy 2 override, `pkg_resources` stand-in so setuptools 84 works (`engine/sam3_compat.py`), einops + psutil approved. Weights moved to `%LOCALAPPDATA%\SAM3Roto\models` (SHA-256 in api notes). ELOT0191 project recreated at `plates/ELOT0191.s3r` (gain 0.9044). Blocked for B2: user is updating the NVIDIA driver (565.90 -> 572+). Open: SAM 3.1 has no predictor-level `add_mask`, so chunk seeding (PRD 7) needs a decision after the spike. Nuke, Silhouette and Inno Setup are not installed on this box.
 - 2026-10-12 (planning, no code): artist GPU is RTX 5090 32 GB (PRD 3, 16 updated). Decision 0004 proposed: LTX-2.5 Alpha Gen as soft-edge matte pass gated by SAM masks; LTX-2.x Community License approved by the user. New B3a spike after B3. B1 to B4 unchanged.
 - 2026-10-12 (end of session 2, last Linux session): manifest switched to pixel-float bits for Nuke (user's call, decision 0003); `m4-export` merged to main; `jsonschema` approved. Next session on the Windows GPU box: see HANDOFF.md "First steps on the Windows box".
 - 2026-10-12 (session 2): A8 export on `m4-export`: Cryptomatte + alpha + manifest + CLI, decoder test within 1e-6; fixed write_exr uniform-format bug (HALF was written as FLOAT). 187 tests pass. Decision 0003. Next: A10 `.rbj` + importers.

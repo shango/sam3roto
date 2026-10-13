@@ -14,17 +14,33 @@ Runtime dependencies named in the PRD (sections 3, 4, 13). Any addition needs ap
 | scikit-image | splines (find_contours) | BSD-3 | PRD 9 |
 | PySide6 | ui | LGPL-3.0 (dynamic linking, unmodified) | PRD 11 |
 | torch 2.10.0+cu128 | engine (Windows only) | BSD-3 | PRD 3 |
+| torchvision 0.25.0+cu128 | engine (Windows only; sam3 calls `torchvision.ops.roi_align` on CUDA, arrives via timm) | BSD-3 | Already a transitive dependency; listed directly in B2 (2026-10-13) only to force the cu128 build instead of PyPI's CPU wheel |
 | triton-windows | engine (Windows only) | MIT | PRD 3 |
 | sam3 (pinned commit) | engine (Windows only) | SAM License | PRD 3 |
-| zstandard | store (mask logits, PRD 8) | BSD-3 | PRD 8; approved by the user 2026-10-12, add with `uv add zstandard` in B3 |
+| zstandard | store (mask logits, PRD 8) | BSD-3 | PRD 8; approved by the user 2026-10-12; added in B3 (`zstandard>=0.23`, locked 0.25.0) |
+| einops | engine (Windows only; sam3 imports it, upstream does not declare it) | MIT | approved by the user 2026-10-12 (B1) |
+| psutil | engine (Windows only; sam3 imports it, upstream does not declare it) | BSD-3 | approved by the user 2026-10-12 (B1) |
 | jsonschema | export (`.rbj` validation, A10) | MIT | PRD 10.3; approved by the user 2026-10-12, add with `uv add` when A10 starts |
 | LTX-2.5 22B distilled + IC-LoRA Alpha Gen (weights) | engine matte pass (decision 0004) | LTX-2.x Community License (free under 10M USD ARR) | Decision 0004; approved by the user 2026-10-12. Weights gated, never in the app installer; ship the license text |
+
+Transitive dependencies of `sam3` (pinned commit, see `docs/sam3_api_notes.md`). Not used directly by our code, but they ship in the installer. Licenses to re-check against the installed wheels in B7:
+
+| Package | License |
+| --- | --- |
+| timm | Apache-2.0 |
+| ftfy | Apache-2.0 |
+| regex | Apache-2.0 |
+| iopath | MIT |
+| tqdm | MPL-2.0 and MIT |
+| huggingface_hub | Apache-2.0 (imported by `sam3.model_builder`; never called at runtime, the adapter always passes a local checkpoint) |
+
+sam3 declares `numpy<2`; we override it to numpy 2 (`[tool.uv] override-dependencies` in `pyproject.toml`), confirmed by the B2 spike.
 
 Dev only: pytest (MIT), ruff (MIT), pyright (MIT).
 
 ## Pending approval: 3D Object mode (decision 0005, PRD_3D section 3)
 
-Not approved yet. Do not add any of these until the project owner signs off. The 3D worker rows go into the separate 3D runtime (`requirements3d.lock`), never into the app runtime or `pyproject.toml` main dependencies. C0 confirms which rows are really needed and fills in exact versions.
+Decision 0005 was accepted on 2026-10-13, but these rows are still not approved one by one: C0 confirms which are really needed, then the project owner approves the final list. Do not add any of them before that. The 3D worker rows go into the separate 3D runtime (`requirements3d.lock`), never into the app runtime or `pyproject.toml` main dependencies. C0 also fills in exact versions.
 
 | Package | Used by | License | Status |
 | --- | --- | --- | --- |

@@ -376,3 +376,65 @@ def test_kill_engine_mid_propagation_keeps_masks(shot_dir: Path, project: Path) 
         assert store.get("obj_0001", f) is not None
     assert store.db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     store.close()
+
+
+# Decision 0007: object groups, logits, PRF-R09 ------------------------------------
+
+
+def test_text_and_click_groups_run_separate_passes(shot_dir: Path, project: Path) -> None:
+    """A text group and the click group propagate in separate passes in every window, and
+    the text object is carried into each new window with its text."""
+    eng, rec = _engine(shot_dir, chunk_len=12)
+    eng.session_open(P.SessionOpen(project=str(project)))
+    fake = eng.adapter
+    assert isinstance(fake, FakeSamAdapter)
+    _click(eng, 1001)
+    r = eng.prompt_concept(P.PromptConcept(frame=1001, text="star"))
+    (new,) = r["objs"]
+    log = PromptLog(project / "prompts.jsonl")
+    log.append(1001, new["id"], "concept", {"text": "star"})
+    proj = Project.load(project)
+    proj.add_object(new["name"])
+    proj.save(project)
+    _propagate(eng, start=1001, direction="fwd")
+    assert rec.of("job_done")[-1]["status"] == "ok"
+    assert eng.store is not None
+    for obj in ("obj_0001", new["id"]):
+        assert eng.store.frames(obj) == list(range(FIRST, LAST + 1))
+    windows = len(plan_windows(FIRST, LAST, 12))
+    assert len(fake.passes_run) == 2 * windows
+    assert all(len(p) == 1 for p in fake.passes_run)
+    assert fake.group == {"obj_0001": None, new["id"]: "star"}  # last window's seeds
+    done = rec.of("progress")[-1]
+    assert done["done"] == done["total"]
+
+
+def test_logits_stored_with_masks(shot_dir: Path, project: Path) -> None:
+    """PRD 8 / PRF-R08: logits are stored with every prompt and propagated mask."""
+    eng, _ = _engine(shot_dir)
+    eng.session_open(P.SessionOpen(project=str(project)))
+    _click(eng, 1010)
+    _propagate(eng, start=1010, direction="fwd")
+    assert eng.store is not None
+    for f in (1010, 1020):
+        r = eng.store.get("obj_0001", f, logits=True)
+        assert r is not None and r.logits is not None and r.logits.shape == (64, 64)
+    eng.store_logits = False
+    _click(eng, 1015)
+    r = eng.store.get("obj_0001", 1015, logits=True)
+    assert r is not None and r.logits is None
+
+
+@pytest.mark.parametrize("thr", [0.3, 0.7])
+def test_mask_threshold_applies_to_logits(shot_dir: Path, project: Path, thr: float) -> None:
+    """PRF-R09: the output threshold grows or shrinks masks through the stored logits."""
+    eng, _ = _engine(shot_dir)
+    eng.mask_threshold = thr
+    eng.session_open(P.SessionOpen(project=str(project)))
+    _click(eng, 1010)
+    assert eng.store is not None
+    r = eng.store.get("obj_0001", 1010, logits=True)
+    assert r is not None and r.logits is not None
+    gt = np.load(shot_dir / "gt.npz")["masks"][1010 - FIRST]
+    area, gt_area = r.mask.sum(), gt.sum()
+    assert (area > gt_area) if thr < 0.5 else (area < gt_area)

@@ -3,6 +3,9 @@
 With ground truth (`gt.npz` from tools/make_synthetic.py) a positive click inside the GT
 object returns the GT mask and propagation returns GT masks. Without ground truth a click
 flood-fills a similar-colour region and propagation carries the last mask forward.
+
+Like SAM 3.1 (decision 0007) it groups objects into one propagation pass per concept text
+plus one for clicked objects, and returns low-resolution logits (`LOGITS_SIZE` square).
 """
 
 import json
@@ -15,6 +18,15 @@ import numpy as np
 
 from sam3roto.engine.adapter import AdapterOOM, Direction, FrameMasks, MaskResult
 from sam3roto.io.model_frames import read
+
+LOGITS_SIZE = 64
+
+
+def fake_logits(mask: np.ndarray) -> np.ndarray:
+    """Square low-resolution logits whose upsampled zero contour follows `mask`."""
+    size = (LOGITS_SIZE, LOGITS_SIZE)
+    small = cv2.resize(mask.astype(np.float32), size, interpolation=cv2.INTER_AREA)
+    return (small - 0.5) * 16.0
 
 
 class FakeSamAdapter:
@@ -29,6 +41,8 @@ class FakeSamAdapter:
         self.count = 0
         self.objs: dict[str, np.ndarray] = {}  # last known mask per object
         self.gt_objs: set[str] = set()
+        self.group: dict[str, str | None] = {}  # object -> concept text (None: clicked)
+        self.passes_run: list[list[str]] = []  # test hook: objs of each propagate call
         self._gt: np.ndarray | None = None
 
     def info(self) -> dict[str, object]:
@@ -46,6 +60,7 @@ class FakeSamAdapter:
             self.first = json.loads(meta.read_text())["first"] - shot_first
         self.objs.clear()
         self.gt_objs.clear()
+        self.group.clear()
         if self.gt_plate is not None:
             h, w = read(frames_dir / "00000.jpg").shape[:2]
             gt = self.gt_plate[self.first : self.first + frame_count].astype(np.uint8)
@@ -90,7 +105,8 @@ class FakeSamAdapter:
             if lab == 0:
                 cv2.circle(mask.view(np.uint8), (int(x), int(y)), 6, 0, -1)
         self.objs[obj] = mask
-        return MaskResult(obj, mask, None, 1.0)
+        self.group[obj] = None
+        return MaskResult(obj, mask, fake_logits(mask), 1.0)
 
     def add_box(self, frame: int, obj: str, box: tuple[float, float, float, float]) -> MaskResult:
         x0, y0, x1, y1 = (round(v) for v in box)
@@ -104,7 +120,8 @@ class FakeSamAdapter:
             mask = np.zeros(img.shape[:2], bool)
             mask[y0:y1, x0:x1] = True
         self.objs[obj] = mask
-        return MaskResult(obj, mask, None, 1.0)
+        self.group[obj] = None
+        return MaskResult(obj, mask, fake_logits(mask), 1.0)
 
     def add_concept(self, frame: int, text: str, score_threshold: float) -> list[MaskResult]:
         if self._gt is None:
@@ -116,25 +133,35 @@ class FakeSamAdapter:
             m = labels == k
             self.objs[key] = m
             self.gt_objs.add(key)
-            out.append(MaskResult(key, m, None, 0.9))
+            self.group[key] = text
+            out.append(MaskResult(key, m, fake_logits(m), 0.9))
         return out
 
     def rename_object(self, old: str, new: str) -> None:
         self.objs[new] = self.objs.pop(old)
+        self.group[new] = self.group.pop(old, None)
         if old in self.gt_objs:
             self.gt_objs.discard(old)
             self.gt_objs.add(new)
 
-    def add_mask(self, frame: int, obj: str, mask: np.ndarray) -> None:
+    def add_mask(self, frame: int, obj: str, mask: np.ndarray, concept: str | None = None) -> None:
         self.objs[obj] = mask.astype(bool)
+        self.group[obj] = concept
         if self._gt is not None and mask.any():
             self.gt_objs.add(obj)
+
+    def passes(self, objs: list[str]) -> list[list[str]]:
+        texts = list(dict.fromkeys(t for o in objs if (t := self.group.get(o)) is not None))
+        out = [[o for o in objs if self.group.get(o) == t] for t in texts]
+        out.append([o for o in objs if o in self.objs and self.group.get(o) is None])
+        return [g for g in out if g]
 
     def propagate(
         self, start: int, end: int, direction: Direction, objs: list[str] | None
     ) -> Iterator[FrameMasks]:
         step = 1 if direction == "fwd" else -1
         targets = [o for o in self.objs if objs is None or o in objs]
+        self.passes_run.append(targets)
         for i in range(start, end + step, step):
             if self.delay:
                 time.sleep(self.delay)
@@ -145,12 +172,13 @@ class FakeSamAdapter:
                 else:
                     m = self.objs[o]
                 self.objs[o] = m
-                results.append(MaskResult(o, m, None, 1.0))
+                results.append(MaskResult(o, m, fake_logits(m), 1.0))
             yield FrameMasks(i, results)
 
     def remove_object(self, obj: str) -> None:
         self.objs.pop(obj, None)
         self.gt_objs.discard(obj)
+        self.group.pop(obj, None)
 
     def close(self) -> None:
         self.objs.clear()

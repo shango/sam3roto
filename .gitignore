@@ -12,5 +12,6 @@ dist/
 *.pt
 *.pth
 *.safetensors
+/models/
 # test plates stay local, never in git
 /plates/

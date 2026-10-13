@@ -40,6 +40,17 @@ Artist workstations are RTX 5090, 32 GB of VRAM (project owner, 2026-10-12). Thi
 5. **`export/shot.py`**: coverage source `"matte"`. Upscale (guided by the plate when the crop was downscaled), gate, then the existing holdouts, layer order, alpha and Cryptomatte writers unchanged.
 6. **Docs**: PRD 2 (move soft-edge matting into scope), PRD 3 (32 GB VRAM), PRD 8 schema, PRD 10.1 coverage options, PRD 13 weights package, `dependencies.md` row for LTX-2.5.
 
+## No artist prep (project owner, 2026-10-13)
+
+Every LTX input constraint is met by the app. The artist picks objects and turns on the matte pass; nothing else. The matte that comes out matches the plate exactly (frame range, data and display windows, pixel aspect).
+
+- **Frame count:** any shot length, including shots shorter than one window. The planner (item 3) splits the shot into `8n+1` windows; a last window that falls short is padded (mirrored frames) and the padding is trimmed after inference. Never ask for, round or truncate the artist's frame range.
+- **Size and aspect:** any plate size, aspect and pixel aspect. The crop (item 2) is padded to multiples of 32 and downscaled only above the cap; the result is unpadded and upscaled back to plate pixels before gating.
+- **Color and format:** frames go through the PRD 6 transform from the EXR plate automatically, as for SAM. No artist-side conversion, proxy or export step.
+- **Frame rate:** whatever the model expects is passed internally; the plate's own rate is never changed.
+- **Memory:** crop size and window length come from the VRAM estimator and the OOM retry (halve, retry once), not from the artist.
+- **Tests:** item 1's `FakeMatteAdapter` asserts the `8n+1` and multiple-of-32 rules on every call, and a CPU test round-trips odd shot lengths (1, 7, 122, 500 frames) and odd plate sizes to the exact plate frame range and windows.
+
 ## Licensing (approved by the project owner 2026-10-12, working agreement 4)
 
 LTX-2.x Community License: commercial and production use at no cost for organizations under 10 million USD annual recurring revenue. Weights are gated on Hugging Face. Ship them like SAM: never in the app installer; a separate internal weights package with SHA-256 verification. Ship the license text.

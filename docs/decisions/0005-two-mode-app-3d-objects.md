@@ -1,12 +1,12 @@
 # 0005: Two-mode app (Roto + 3D Object), separate 3D runtime, performance controls
 
-Date: 2026-10-13. Status: **proposed**, needs project owner sign-off before C0 starts. Adds `docs/PRD_3D.md` and `docs/PERFORMANCE.md`; amends PRD 1, 2, 4, 7, 8, 11, 13, 15, 16 (PRD v1.1).
+Date: 2026-10-13. Status: **accepted** by the project owner on 2026-10-13 (approvals 1 and 2 below granted as written; approval 3, the 3D dependency rows, stays pending until C0 confirms the list). Adds `docs/PRD_3D.md` and `docs/PERFORMANCE.md`; amends PRD 1, 2, 4, 7, 8, 11, 13, 15, 16 (PRD v1.1).
 
 ## Problem
 
 The studio also wants 3D objects from image sequences and video, built on Meta's SAM 3D Objects and the multi-view extension MV-SAM3D. Most of what that needs (sequence I/O, viewer, timeline, SAM 3.1 masking, job system, installer) already exists in SAM 3 Roto. A separate app would duplicate it. Separately, artists need controls to trade speed, VRAM and quality in both modes without crashing a 32 GB card.
 
-## Decision (proposed)
+## Decision
 
 1. **One app, two modes.** "Roto" and "3D Object" share the project, viewer, timeline, object list, SAM 3.1 engine and installer. A Roto project can switch to 3D mode and reuse its masks.
 2. **Separate 3D worker process with its own runtime.** `sam3roto.engine3d` runs in `{app}\runtime3d\`, a second bundled Python with its own torch and CUDA extensions. The Roto engine's torch 2.10.0 + cu128 pin is untouched. Both workers speak the existing JSON-RPC transport.

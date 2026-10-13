@@ -84,7 +84,7 @@ All PRD 3 constraints apply (Windows 10/11 x64, NVIDIA, CUDA only, offline at ru
 | `facebookresearch/sam-3d-objects` | `f91db41` | SAM License | Reference for the base package and checkpoints layout |
 | `ByteDance-Seed/Depth-Anything-3` | `3d835ec` | Apache 2.0 (code) | Geometry pass |
 
-**License rules for this mode (decision 0005, needs owner sign-off)**
+**License rules for this mode (decision 0005, accepted 2026-10-13)**
 
 | Item | License | Decision |
 | --- | --- | --- |
@@ -146,6 +146,7 @@ source (EXR | PNG/JPG/TIFF | MOV/MP4)
 | FR-3D-IN-02 | Open MOV or MP4 | Decoded once to `cache/source_frames/<source_hash>/`; frame numbers start at a configurable first frame (default 1001); variable frame rate files are refused with a clear message | Must |
 | FR-3D-IN-03 | Open EXR sequences | Same as Roto mode, PRD 6 transform | Must |
 | FR-3D-IN-04 | Switch an existing Roto project to 3D mode | Same objects and masks available; no re-masking needed | Must |
+| FR-3D-IN-05 | Open a single still image (PNG, JPEG, TIFF or EXR) | Becomes a one-frame shot at the configurable first frame; view selection is skipped and the view mode is fixed to Single view (FR-3D-RC-08) | Must |
 
 **Views**
 
@@ -168,6 +169,7 @@ source (EXR | PNG/JPG/TIFF | MOV/MP4)
 | FR-3D-RC-05 | Progress and cancel | Per-stage progress (geometry, stage 1 steps, stage 2 steps, decode, postprocess, bake, preview); cancel takes effect at the next step boundary; partial outputs discarded, version marked cancelled | Must |
 | FR-3D-RC-06 | Versioned results | Each run writes `recon/<rec_id>/v<NNN>/`; versions listed with settings diff; delete is explicit | Must |
 | FR-3D-RC-07 | Reproducibility | Same views, masks, settings, seed and GPU produce a mesh with Chamfer distance below 1e-3 of the bounding box diagonal | Should |
+| FR-3D-RC-08 | View mode switch on the Reconstruct tab: Single view or Multi-view | Single view runs SAM 3D Objects on one frame (the current frame, or the best-scored view) whatever PRF-3V01 says; Multi-view runs the selected views (FR-3D-RC-02). Stored per reconstruction and in its manifest; a one-frame shot (FR-3D-IN-05) offers Single view only. Requested by the project owner 2026-10-13 | Must |
 
 **Review and export**
 
@@ -312,7 +314,7 @@ Scale: SAM 3D outputs are normalized; DA3-BASE geometry is relative scale. Metri
 | Top toolbar | Mode switcher, prompt tools (same as Roto), Propagate, Auto-select views, Reconstruct (with Draft in its menu), Export 3D |
 | Left dock | Objects (shared), Reconstructions list (name, object, version, status, thumbnail) |
 | Center | Split: 2D viewer (frames, masks, view markers, projected mesh overlay) and 3D viewer (Qt Quick 3D, loads GLB; turntable fallback) |
-| Right dock tabs | Views (method, count, filters, contact sheet, include/exclude), Reconstruct (mode, preset, steps, seed, fusion, geometry), Output (color, texture size, simplify, scale, pivot, formats), Performance (shared, PERFORMANCE 11), Shot info |
+| Right dock tabs | Views (method, count, filters, contact sheet, include/exclude), Reconstruct (view mode switch Single view or Multi-view (FR-3D-RC-08), preset, steps, seed, fusion, geometry), Output (color, texture size, simplify, scale, pivot, formats), Performance (shared, PERFORMANCE 11), Shot info |
 | Bottom | Timeline: view markers (diamonds), sharpness strip, mask coverage strip |
 | Status bar | HUD (PERFORMANCE FR-PRF-07) and job progress per stage |
 
@@ -393,7 +395,7 @@ Run on the RTX 5090. C0 is a hard gate: no 3D UI work until it passes. Phase C d
 
 **Open decisions**
 
-- [ ] Sign off decision 0005 (two-mode app, separate 3D runtime, license exclusions) (C0)
+- [x] Sign off decision 0005 (two-mode app, separate 3D runtime, license exclusions) (C0): accepted 2026-10-13
 - [ ] Approve the 3D runtime dependency list produced by C0 (C0)
 - [ ] Movie decoder dependency (PyAV or alternative) and its FFmpeg license (C1)
 - [ ] `trimesh` for export helpers in `recon` (C1)
