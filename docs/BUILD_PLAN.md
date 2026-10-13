@@ -30,7 +30,7 @@ Rule: no code path on Linux may import `torch` or `sam3`. The engine runs on Lin
 | A10 | `.rbj` writer + JSON schema + validation; Nuke and Silhouette importer code (untested in host) | 10.3-10.5 | todo |
 | A11 | PySide6 UI shell against the fake engine (offscreen Qt tests) | 11 | todo |
 | A12 | `tools/build_installer.ps1`, `installer/sam3roto.iss`, `weights.iss` drafts | 13 | todo |
-| A13 | `sam3roto.perf`: schema with field metadata, `presets.toml`, machine `settings.toml` store + migration, job snapshot + hash, VRAM estimator (pure), CLI `--preset` / `--set`, fake-engine `engine.capabilities` / `configure` / `release_gpu`, import-rules update; all CPU tests | PERFORMANCE 4-13 | todo |
+| A13 | `sam3roto.perf`: schema with field metadata, `presets.toml`, machine `settings.toml` store + migration, job snapshot + hash, VRAM estimator (pure), CLI `--preset` / `--set`, fake-engine `engine.capabilities` / `configure` / `release_gpu`, import-rules update; all CPU tests | PERFORMANCE 4-13 | done (`m9-perf-schema`, 2026-10-13); real adapter release, driver version, arbiter, UI in B5a |
 | A14 | Project schema 2 + migration + fixture (`mode`, `plate.kind`, `source_colorspace`, `performance`, `reconstructions`) | PRD 8, PRD_3D 8 | done (`m9-perf-schema`, 2026-10-13); A13 next |
 
 ### Phase B - Windows, GPU (after pull)
@@ -70,6 +70,8 @@ Per PRD 17.2: one branch per milestone, `m<N>-<topic>`, merged to `main` when it
 Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
+
+- 2026-10-13 (session 9, A13 on `m9-perf-schema`): `sam3roto.perf` (83 controls, presets, settings store, snapshot, estimator with the A4500 profile, in-repo TOML writer as the owner chose), engine `capabilities` / `configure` / `release_gpu` on the fake adapter, job snapshots in `jobs.params`, CLI `--preset` / `--set`, NFR-06 warning. CPU suite green. Built in a second worktree (`..\sam3roto-m9`) so ELOT0138 GPU and spline runs could use the main checkout at the same time.
 
 - 2026-10-13 (session 9, A14 on `m9-perf-schema`, rebased on `main`): project schema 2 with migration 1 to 2, fixtures `project_v1` (input) and `project_v2` (golden), validation of the new fields, `rec_` ids; PRD 8 example moved to schema 2, PRD_3D 8 gains `view_mode` (FR-3D-RC-08). Next: A13 on the same branch.
 

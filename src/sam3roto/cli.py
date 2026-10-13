@@ -6,6 +6,7 @@ sam3roto-cli export D:/sh010/sh010.s3r
 """
 
 import argparse
+import json
 import sys
 import threading
 from pathlib import Path
@@ -17,7 +18,11 @@ from sam3roto.export.shot import ExportSettings, export_shot
 from sam3roto.io.exr import probe, read_rgb
 from sam3roto.io.model_input import compute_gain, sample_frame_indices
 from sam3roto.io.sequence import scan
+from sam3roto.perf.schema import PRESETS, control, keys_for
+from sam3roto.perf.store import effective, load_machine
 from sam3roto.rpc.client import spawn_engine
+
+MAX_VERIFIED_FRAMES = 500  # NFR-06, decision 0006 item 1
 
 
 def create_project(
@@ -57,7 +62,9 @@ def create_project(
 
 
 def _engine_args(a: argparse.Namespace) -> list[str]:
-    args = ["--adapter", a.adapter, "--chunk-len", str(a.chunk_len)]
+    args = ["--adapter", a.adapter, "--settings", json.dumps(a.engine_settings)]
+    if a.chunk_len is not None:
+        args += ["--chunk-len", str(a.chunk_len)]
     if a.fake_gt:
         args += ["--fake-gt", str(a.fake_gt)]
     if a.fake_delay:
@@ -65,9 +72,30 @@ def _engine_args(a: argparse.Namespace) -> list[str]:
     return args
 
 
+def parse_sets(items: list[str]) -> dict[str, Any]:
+    """FR-PRF-11: `--set key=value` (key or PRF ID) to validated schema values."""
+    out: dict[str, Any] = {}
+    for item in items:
+        key, sep, text = item.partition("=")
+        if not sep:
+            raise ValueError(f"--set {item!r}: expected key=value")
+        c = control(key.strip())
+        if c.key == "long_edge":
+            raise ValueError("long_edge is set when the project is created (new --long-edge)")
+        out[c.key] = c.parse(text)
+    return out
+
+
 def segment(a: argparse.Namespace) -> int:
     folder: Path = a.project
     proj = Project.load(folder)
+    try:
+        eff = effective("roto", proj, load_machine(), job=parse_sets(a.set), job_preset=a.preset)
+    except (ValueError, KeyError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    engine_keys = keys_for("roto", "engine", "gpu")
+    a.engine_settings = {k: v for k, v in eff.items() if k in engine_keys}
     log = PromptLog(folder / "prompts.jsonl")
     done = threading.Event()
     state: dict[str, Any] = {"frames": 0}
@@ -171,7 +199,15 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--start", type=int)
     s.add_argument("--cancel-after", type=int, help="cancel after N frames (testing)")
     s.add_argument("--adapter", choices=("sam3", "fake"), default="sam3")
-    s.add_argument("--chunk-len", type=int, default=200)
+    s.add_argument("--chunk-len", type=int, help="development and tests: any window size")
+    s.add_argument("--preset", choices=PRESETS, help="performance preset for this run")
+    s.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="performance setting for this run, by key or PRF ID (docs/PERFORMANCE.md)",
+    )
     s.add_argument("--fake-gt", type=Path)
     s.add_argument("--fake-delay", type=float, default=0.0)
     e = sub.add_parser("export", help="write Cryptomatte and alpha EXRs (PRD 10)")
@@ -188,6 +224,12 @@ def main(argv: list[str] | None = None) -> int:
             ap.error(f"project folder must end in {PROJECT_EXT}")
         p = create_project(a.pattern, a.project, a.rgb, a.hold_missing, a.long_edge)
         print(f"created {a.project}: {p.plate.first}-{p.plate.last}, gain {p.color.gain:.4f}")
+        if (n := p.plate.last - p.plate.first + 1) > MAX_VERIFIED_FRAMES:
+            print(
+                f"warning: {n} frames; shots over {MAX_VERIFIED_FRAMES} frames are outside the "
+                "verified range (NFR-06)",
+                file=sys.stderr,
+            )
         return 0
     if a.cmd == "export":
         st = ExportSettings(

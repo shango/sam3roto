@@ -1,23 +1,25 @@
 """Engine process entry: `python -m sam3roto.engine --address ... --authkey ...`."""
 
 import argparse
+import json
 import logging
 import sys
 from pathlib import Path
+from typing import Any
 
 from sam3roto.engine.adapter import SamAdapter
 from sam3roto.engine.server import Engine, serve
 from sam3roto.rpc.transport import Channel, listen
 
 
-def make_adapter(a: argparse.Namespace) -> SamAdapter:
+def make_adapter(a: argparse.Namespace, settings: dict[str, Any] | None = None) -> SamAdapter:
     if a.adapter == "fake":
         from sam3roto.engine.fake import FakeSamAdapter
 
         return FakeSamAdapter(a.fake_gt, a.fake_delay, a.fake_oom_over)
-    from sam3roto.engine.sam3_adapter import Sam31Adapter
+    from sam3roto.engine.sam3_adapter import Sam31Adapter, Sam31Settings
 
-    return Sam31Adapter()
+    return Sam31Adapter(Sam31Settings.from_perf(settings or {}))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -26,7 +28,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--family", required=True)
     ap.add_argument("--authkey", required=True)
     ap.add_argument("--adapter", choices=("sam3", "fake"), default="sam3")
-    ap.add_argument("--chunk-len", type=int, default=200)
+    ap.add_argument(
+        "--chunk-len", type=int, help="development and tests: any window size, over --settings"
+    )
+    ap.add_argument("--settings", default="{}", help="sam3roto.perf settings as JSON")
     ap.add_argument("--fake-gt", type=Path, help="gt.npz from tools/make_synthetic.py")
     ap.add_argument("--fake-delay", type=float, default=0.0, help="seconds per frame")
     ap.add_argument("--fake-oom-over", type=int, help="simulate OOM above this window size")
@@ -36,7 +41,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     with listen(a.address, a.family, a.authkey) as listener:
         channel = Channel(listener.accept())
-    engine = Engine(make_adapter(a), channel.send, a.chunk_len)
+    settings = json.loads(a.settings)
+    engine = Engine(make_adapter(a, settings), channel.send, settings=settings)
+    if a.chunk_len is not None:  # outside PRF-R02's range for short synthetic shots
+        engine.chunk_len = engine.settings["chunk_len"] = a.chunk_len
     serve(channel, engine)
     return 0
 

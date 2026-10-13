@@ -492,6 +492,11 @@ def for_mode(mode: str) -> tuple[Control, ...]:
     return tuple(c for c in CONTROLS if c.mode in ("shared", mode))
 
 
+def keys_for(mode: str, *workers: str) -> frozenset[str]:
+    """Keys of the mode's controls that these workers read."""
+    return frozenset(c.key for c in for_mode(mode) if c.worker in workers)
+
+
 def unavailable(c: Control, value: Any, capabilities: set[str]) -> str | None:
     """Why this control or value cannot be used with the worker's capabilities (FR-PRF-03),
     or None when it can."""
