@@ -62,7 +62,7 @@ Rules:
 | PRF-G01 | GPU device | First CUDA device | Any CUDA device | `restart` | Machine | For workstations with two cards; pins the worker with `CUDA_VISIBLE_DEVICES` |
 | PRF-G02 | GPU residency | Exclusive | Exclusive, Keep loaded, Unload when idle | `live` | Machine | Exclusive: only one GPU worker (roto engine, matte pass, 3D worker) holds weights at a time; the arbiter asks the idle one to release before the next job. Keep loaded: no swap delay, needs about 48 GB. Unload when idle: release after PRF-G03 |
 | PRF-G03 | Idle unload timeout | 10 min | 1 to 120 min | `live` | Machine | Used by "Unload when idle" |
-| PRF-G04 | VRAM reserve | 1.5 GB | 0.5 to 6 GB | `live` | Machine | Headroom the estimator keeps free for the desktop, viewer and driver |
+| PRF-G04 | VRAM reserve | 1.5 GB | 0.5 to 6 GB | `live` | Machine | Headroom the estimator keeps free for the desktop, viewer and driver. Enforced (decision 0006 item 6): at start the GPU worker caps PyTorch at the free memory minus the reserve, so running out is a clean out-of-memory error, never a spill into system RAM (Windows driver, measured in M0). A change applies at the next engine start |
 | PRF-G05 | Allocator expandable segments | On | On, Off | `restart` | Machine | Sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`; reduces fragmentation OOMs on long jobs |
 | PRF-G06 | torch.compile | Off until M0/C0 measure a gain on Windows | On, Off | `restart` | Machine | Needs `triton-windows`. SAM 3.1 documents about 2x from compile. First run per setting pays a compile cost |
 | PRF-G07 | Compile warm-up at engine start | Off | On, Off | `restart` | Machine | Pays the compile cost at startup instead of on the first prompt |
@@ -79,27 +79,28 @@ Rules:
 
 ### 6.1 Tracking engine (SAM 3.1)
 
-Verified against upstream `sam3/model_builder.py` at commit `0570b3a` (2026-10-13); B1 pins the commit actually used: `build_sam3_predictor(version="sam3.1", compile, warm_up, max_num_objects=16, multiplex_count=16, use_fa3=True, async_loading_frames=True)`; the tracker runs at a fixed internal `image_size=1008`. M0 confirms each knob on Windows and records the exact names in `docs/sam3_api_notes.md`.
+Verified against upstream `sam3/model_builder.py` at the pinned commit `0570b3a`: `build_sam3_multiplex_video_predictor(checkpoint_path, compile, warm_up, max_num_objects=16, multiplex_count=16, use_fa3=True, async_loading_frames=True)`; the tracker runs at a fixed internal `image_size=1008`. The builder hardcodes the detector settings (PRF-R10 to R13, R16); the engine sets them as model attributes after build (verified in B3). Exact names and measurements: `docs/sam3_api_notes.md`.
 
 | ID | Control | Balanced default | Range | Apply | Level | Effect and notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | PRF-R01 | Model-frame long edge | 2048 px | 1024 to plate size | `next_job` | Project | PRD 6 step 5. The model itself works at 1008 px internally, so this mostly changes decode time, disk use and mask resolution before cleanup, not GPU compute. Changing it marks masks stale |
-| PRF-R02 | Chunk length | 200 frames | 40 to 1000 | `next_job` | Project | PRD 7 chunking. Longer chunks keep memory context longer and use more VRAM. OOM fallback: halve once (existing) |
+| PRF-R02 | Chunk length | 200 frames | 40 to 500 | `next_job` | Project | PRD 7 chunking. The artist's ceiling: the engine uses the longest window up to it that the VRAM estimator says fits (decision 0006 item 4). Longer chunks keep memory context longer and use more VRAM (about 10 MB per frame per object on top of the model, measured in M0). OOM fallback: halve once |
 | PRF-R03 | Chunk overlap | 10 frames | 4 to 32 | `next_job` | Project | Seeding overlap between chunks |
 | PRF-R04 | Max objects per session | 16 | 1 to 128 | `restart` | Project | `max_num_objects`. VRAM grows with tracked objects. With more objects than this, the engine runs objects in groups (each group is its own pass over the range) |
 | PRF-R05 | Multiplex bucket size | 16 | 4 to 32 | `restart` | Machine | `multiplex_count`, SAM 3.1 Object Multiplex. Objects are processed jointly per bucket; tune only with the benchmark |
 | PRF-R06 | Async frame loading | On | On, Off | `restart` | Machine | `async_loading_frames`; off only for debugging |
 | PRF-R07 | FlashAttention 3 | Off (forced) | On, Off | `restart` | Machine | `use_fa3`. FA3 kernels target Hopper (sm_90); the RTX 5090 is Blackwell (sm_120), so this is disabled with a reason unless capabilities report support |
-| PRF-R08 | Store logits | On | On, Off | `next_job` | Project | PRD 8 float16 1/4 res zstd. Off saves disk and write time but loses soft coverage (PRD 10.1 option a) |
-| PRF-R09 | Output mask threshold | 0.5 | 0.3 to 0.7 | `next_job` | Project | `default_output_prob_thresh`. Lower grows masks, higher shrinks them |
-| PRF-R10 | Concept score threshold | 0.4 | 0.1 to 0.9 | `next_job` | Project | `score_threshold_detection` for concept prompts (FR-SEG-03). Higher finds fewer, surer instances |
-| PRF-R11 | New-object threshold | 0.65 | 0.3 to 0.95 | `next_job` | Project | `new_det_thresh` for instances entering mid-shot (FR-SEG-08) |
-| PRF-R12 | Recondition interval | 16 frames | 0 (off) to 64 | `next_job` | Project | `recondition_every_nth_frame`: how often the detector re-anchors tracks; lower is more robust on fast motion and slower |
-| PRF-R13 | Hotstart delay | 15 frames | 0 to 30 | `next_job` | Project | Frames a new detection must survive before it becomes an object; reduces flicker objects in partition mode |
+| PRF-R08 | Store logits | On | On, Off | `next_job` | Project | PRD 8: float16 at SAM 3.1's own 288x288, zstd (decision 0007), about 100 KB per object and frame (B3, ELOT0191). Off saves disk and write time but loses soft coverage (PRD 10.1 option a) and PRF-R09 |
+| PRF-R09 | Output mask threshold | 0.5 | 0.3 to 0.7 | `next_job` | Project | SAM 3.1 ignores `default_output_prob_thresh`, so the engine applies the threshold to the logits it stores (decision 0006 item 7). Lower grows masks, higher shrinks them. Needs PRF-R08 On |
+| PRF-R10 | Concept score threshold | 0.4 | 0.1 to 0.9 | `next_job` | Project | `score_threshold_detection` for concept prompts (FR-SEG-03), set on the model after build. Higher finds fewer, surer instances |
+| PRF-R11 | New-object threshold | 0.65 | 0.3 to 0.95 | `next_job` | Project | `new_det_thresh` for instances entering mid-shot (FR-SEG-08), set on the model after build |
+| PRF-R12 | Recondition interval | 16 frames | 0 (off) to 64 | `next_job` | Project | `recondition_every_nth_frame`, set on the model after build: how often the detector re-anchors tracks; lower is more robust on fast motion and slower |
+| PRF-R13 | Hotstart delay | 15 frames | 0 to 30 | `next_job` | Project | `hotstart_delay`, set on the model after build: frames a new detection must survive before it becomes an object; reduces flicker objects in partition mode. Text propagation shows its first frame after about this many frames |
 | PRF-R14 | OOM policy | Halve chunk, retry once | Halve chunk; halve chunk then split objects; fail fast | `next_job` | Machine | FR-PRF-12 |
 | PRF-R15 | Mask preview streaming | Every frame | Every frame, every 2nd, every 4th | `live` | Machine | How often `mask_ready` repaints the viewer during propagation; all frames are still written |
+| PRF-R16 | Detector frame batch | 4 | 1 to 16 | `next_job` | Project | `batched_grounding_batch_size`, set on the model after build: frames the concept detector processes at once (decision 0006 item 5). Upstream's 16 does not fit 20 GB; on the A4500 4 runs text propagation at 4.4 fps and 12.5 GB peak, 1 at 4.0 fps and 9.4 GB. Masks differ slightly between values (worst IoU 0.988 at 1 vs 4, B3), so it is a Project setting. Provisional until the 5090 profile |
 
-Thresholds PRF-R09 to PRF-R13 are behavior settings, not speed settings. They sit under "Tracking behavior (advanced)" in the panel because they also change runtime (fewer objects, fewer reconditions).
+Thresholds PRF-R09 to PRF-R13 and PRF-R16 are behavior settings, not speed settings. They sit under "Tracking behavior (advanced)" in the panel because they also change runtime (fewer objects, fewer reconditions).
 
 ### 6.2 Splines and flow (CPU)
 

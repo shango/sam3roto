@@ -73,3 +73,18 @@ def test_prompt_log_append_remove_replay(tmp_path: Path) -> None:
         again.remove(4)
     with pytest.raises(ValueError):
         again.append(1, "obj_0001", "lasso")  # type: ignore[arg-type]
+
+
+def test_prompt_log_concept_group(tmp_path: Path) -> None:
+    """Decision 0007: concept objects stay in their text's group until clicked or boxed."""
+    log = PromptLog(tmp_path / "prompts.jsonl")
+    log.append(1001, "obj_0001", "concept", {"text": "headrest"})
+    log.append(1001, "obj_0002", "concept", {"text": "headrest"})
+    log.append(1001, "obj_0003", "pos_click", {"x": 1.0, "y": 2.0})
+    assert log.concept("obj_0001") == "headrest"
+    assert log.concept("obj_0003") is None
+    assert log.concept("obj_0009") is None
+    click = log.append(1010, "obj_0002", "neg_click", {"x": 5.0, "y": 5.0})
+    assert log.concept("obj_0002") is None
+    log.remove(click.seq)  # undoing the click puts it back in the concept group
+    assert PromptLog(tmp_path / "prompts.jsonl").concept("obj_0002") == "headrest"

@@ -22,21 +22,23 @@ from sam3roto.splines import storage
 from sam3roto.splines.bezier import rasterize
 from sam3roto.splines.cleanup import cleanup, upscale
 from sam3roto.splines.smooth import interpolate_keys
+from sam3roto.store import logits
 from sam3roto.store.masks import MaskStore
 
 EXPORT_MANIFEST_VERSION = 1
 MANIFEST_NAME = "export_manifest.json"
 
-# PRD 10.1 coverage sources: (b) cleaned mask, (c) rasterised splines. (a) upscaled logits
-# is the PRD default; it needs the adapter to store logits (Phase B3).
-Coverage = Literal["mask", "splines"]
+# PRD 10.1 coverage sources: (a) sigmoid of the upsampled logits (default; a frame stored
+# without logits falls back to (b)), (b) cleaned mask, (c) rasterised splines.
+Coverage = Literal["logits", "mask", "splines"]
 
 
 @dataclass(frozen=True)
 class ExportSettings:
     crypto: bool = True
     alpha: bool = True
-    coverage: Coverage = "mask"
+    coverage: Coverage = "logits"
+    mask_threshold: float = 0.5  # PRF-R09: logits coverage is 0.5 on the thresholded edge
     layer: str = LAYER
     first: int | None = None  # plate frame range, default the whole plate
     last: int | None = None
@@ -111,13 +113,14 @@ def export_shot(
             for o in names:
                 if st.coverage == "splines":
                     cov[o] = splines[o].frame(f, h, w)
+                    continue
+                rec = store.get(o, f, logits=st.coverage == "logits")
+                if rec is None:
+                    cov[o] = np.zeros((h, w), np.float32)
+                elif rec.logits is not None:
+                    cov[o] = logits.coverage(rec.logits, h, w, st.mask_threshold)
                 else:
-                    rec = store.get(o, f)
-                    cov[o] = (
-                        np.zeros((h, w), np.float32)
-                        if rec is None
-                        else cleanup(upscale(rec.mask, h, w))
-                    )
+                    cov[o] = cleanup(upscale(rec.mask, h, w))
             held = apply_holdouts(cov, holdouts)
             if st.alpha:
                 for o, name in names.items():

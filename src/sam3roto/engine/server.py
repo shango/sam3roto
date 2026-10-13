@@ -19,7 +19,7 @@ from pydantic import BaseModel, ValidationError
 
 from sam3roto.core.project import Project
 from sam3roto.core.prompts import PromptLog
-from sam3roto.engine.adapter import AdapterOOM, SamAdapter
+from sam3roto.engine.adapter import AdapterOOM, Direction, MaskResult, SamAdapter
 from sam3roto.engine.chunking import plan_windows
 from sam3roto.io import model_frames
 from sam3roto.io.model_frames import ModelFrames
@@ -28,6 +28,7 @@ from sam3roto.io.sequence import scan
 from sam3roto.rpc import protocol as P
 from sam3roto.rpc.protocol import RpcError
 from sam3roto.rpc.transport import Channel
+from sam3roto.store import logits as lg
 from sam3roto.store.masks import MaskStore
 
 log = logging.getLogger("sam3roto.engine")
@@ -39,10 +40,19 @@ class Cancelled(Exception):
 
 
 class Engine:
-    def __init__(self, adapter: SamAdapter, send: Send, chunk_len: int = 200) -> None:
+    def __init__(
+        self,
+        adapter: SamAdapter,
+        send: Send,
+        chunk_len: int = 200,
+        mask_threshold: float = 0.5,
+        store_logits: bool = True,
+    ) -> None:
         self.adapter = adapter
         self.send = send
         self.chunk_len = chunk_len
+        self.mask_threshold = mask_threshold  # PRF-R09, applied to the logits
+        self.store_logits = store_logits  # PRF-R08
         self.busy = False
         self.job: str | None = None
         self.cancelled: set[str] = set()
@@ -99,6 +109,26 @@ class Engine:
     def _idx(self, frame: int) -> int:
         assert self.session is not None
         return frame - self.session[0]
+
+    def _outputs(
+        self, results: list[MaskResult]
+    ) -> tuple[dict[str, Any], dict[str, float], dict[str, Any]]:
+        """Masks, scores and logits to store. PRF-R09: away from 0.5 the mask is the logits
+        upsampled to model-frame size and cut at the threshold (decision 0006 item 7)."""
+        masks: dict[str, Any] = {}
+        scores: dict[str, float] = {}
+        logits: dict[str, Any] = {}
+        for r in results:
+            m = r.mask
+            if r.logits is not None and self.mask_threshold != 0.5:
+                h, w = r.mask.shape
+                m = lg.to_mask(r.logits, h, w, self.mask_threshold)
+            masks[r.obj] = m
+            if r.score is not None:
+                scores[r.obj] = r.score
+            if r.logits is not None and self.store_logits:
+                logits[r.obj] = r.logits
+        return masks, scores, logits
 
     def _check_unlocked(self, obj: str) -> None:
         proj = self._reload_project()
@@ -159,15 +189,20 @@ class Engine:
         self.folder = self.project = self.store = self.mf = None
         return {}
 
-    def _write_prompt_mask(self, frame: int, obj: str, mask: Any, score: float | None, kind: str):
+    def _write_prompt_mask(self, frame: int, r: MaskResult, kind: str) -> dict[str, Any]:
         _, store, _ = self._need_session()
-        job = store.start_job(kind, {"frame": frame, "obj": obj})
-        versions = store.put_frame(
-            frame, {obj: mask}, "prompt", job, {obj: score} if score is not None else None
-        )
+        job = store.start_job(kind, {"frame": frame, "obj": r.obj})
+        masks, scores, logits = self._outputs([r])
+        versions = store.put_frame(frame, masks, "prompt", job, scores, logits)
         store.finish_job(job, "ok")
-        self.notify("mask_ready", frame=frame, objs=[obj], version=versions[obj])
-        return {"frame": frame, "obj": obj, "version": versions[obj], "job": job, "score": score}
+        self.notify("mask_ready", frame=frame, objs=[r.obj], version=versions[r.obj])
+        return {
+            "frame": frame,
+            "obj": r.obj,
+            "version": versions[r.obj],
+            "job": job,
+            "score": r.score,
+        }
 
     def prompt_points(self, p: P.PromptPoints) -> dict[str, Any]:
         _, _, mf = self._need_session()
@@ -178,7 +213,7 @@ class Engine:
         pts = [(x * mf.scale, y * mf.scale) for x, y in p.points]
         r = self.adapter.add_points(self._idx(p.frame), p.obj, pts, p.labels)
         self.seeded.add(p.obj)
-        return self._write_prompt_mask(p.frame, p.obj, r.mask, r.score, "prompt.points")
+        return self._write_prompt_mask(p.frame, r, "prompt.points")
 
     def prompt_box(self, p: P.PromptBox) -> dict[str, Any]:
         _, _, mf = self._need_session()
@@ -187,7 +222,7 @@ class Engine:
         x0, y0, x1, y1 = (v * mf.scale for v in p.box)
         r = self.adapter.add_box(self._idx(p.frame), p.obj, (x0, y0, x1, y1))
         self.seeded.add(p.obj)
-        return self._write_prompt_mask(p.frame, p.obj, r.mask, r.score, "prompt.box")
+        return self._write_prompt_mask(p.frame, r, "prompt.box")
 
     def prompt_concept(self, p: P.PromptConcept) -> dict[str, Any]:
         _, store, _ = self._need_session()
@@ -201,7 +236,7 @@ class Engine:
         n = 1
         added = []
         job = store.start_job("prompt.concept", {"frame": p.frame, "text": p.text})
-        masks, scores = {}, {}
+        renamed = []
         for r in results:
             oid = f"obj_{nxt:04d}"
             nxt += 1
@@ -211,11 +246,10 @@ class Engine:
             n += 1
             self.adapter.rename_object(r.obj, oid)
             self.seeded.add(oid)
-            masks[oid] = r.mask
-            if r.score is not None:
-                scores[oid] = r.score
+            renamed.append(MaskResult(oid, r.mask, r.logits, r.score))
             added.append({"id": oid, "name": name})
-        versions = store.put_frame(p.frame, masks, "prompt", job, scores) if masks else {}
+        masks, scores, logits = self._outputs(renamed)
+        versions = store.put_frame(p.frame, masks, "prompt", job, scores, logits) if masks else {}
         store.finish_job(job, "ok")
         if added:
             source = {"kind": "concept", "frame": p.frame, "text": p.text}
@@ -253,13 +287,15 @@ class Engine:
             legs.append((p.start, out_f))
         if p.direction in ("bwd", "both"):
             legs.append((p.start, in_f))
-        anchors = {o: self._prompts().anchors(o) for o in objs}
+        prompts = self._prompts()
+        anchors = {o: prompts.anchors(o) for o in objs}
+        concepts = {o: prompts.concept(o) for o in objs}
         status, err = "ok", None
         progress = {"done": 0, "total": sum(abs(e - s) for s, e in legs), "t0": time.monotonic()}
         try:
             for s, e in legs:
                 if s != e and objs:
-                    self._run_leg(job, s, e, objs, anchors, progress)
+                    self._run_leg(job, s, e, objs, anchors, concepts, progress)
         except Cancelled:
             status = "cancelled"
         except RpcError as ex:
@@ -280,6 +316,7 @@ class Engine:
         end: int,
         objs: list[str],
         anchors: dict[str, list[int]],
+        concepts: dict[str, str | None],
         progress: dict[str, float],
     ) -> None:
         step = 1 if end > start else -1
@@ -289,15 +326,19 @@ class Engine:
             ahead = [a for a in anchors[o] if (a - start) * step > 0 and (end - a) * step >= 0]
             stop[o] = (min(ahead, key=lambda a: abs(a - start)) - step) if ahead else end
         live = [o for o in objs if (stop[o] - start) * step > 0]
+        leg_end = max((stop[o] for o in live), key=lambda f: (f - start) * step, default=start)
+        # Progress counts each frame once per pass, overlaps once: `front` is the furthest
+        # frame already counted in this leg.
+        progress["total"] -= abs(end - leg_end)
+        progress["front"] = start
         if not live:
             return
-        leg_end = max((stop[o] for o in live), key=lambda f: (f - start) * step)
         seed = start
         retried = False
         while True:
             try:
                 for ws, we in plan_windows(seed, leg_end, self.chunk_len):
-                    seed = self._run_window(job, ws, we, live, stop, anchors, progress)
+                    seed = self._run_window(job, ws, we, live, stop, anchors, concepts, progress)
                 return
             except AdapterOOM:
                 self.adapter.close()
@@ -317,9 +358,11 @@ class Engine:
         live: list[str],
         stop: dict[str, int],
         anchors: dict[str, list[int]],
+        concepts: dict[str, str | None],
         progress: dict[str, float],
     ) -> int:
-        """Propagate one window; returns the last finished frame (the retry seed)."""
+        """Propagate one window, one adapter pass per object group (decision 0007).
+        Returns the last frame every pass finished (the retry seed)."""
         _, store, _ = self._need_session()
         step = 1 if we >= ws else -1
         self._ensure_session(min(ws, we), max(ws, we))
@@ -331,30 +374,64 @@ class Engine:
                 rec = store.get(o, ws)
                 if rec is None:
                     continue
-                self.adapter.add_mask(self._idx(ws), o, rec.mask)
+                self.adapter.add_mask(self._idx(ws), o, rec.mask, concepts[o])
                 self.seeded.add(o)
             objs.append(o)
-        last_done = ws
         if not objs:
+            return ws
+        done, front = we, int(progress["front"])
+        reached = front
+        for k, group in enumerate(self.adapter.passes(objs)):
+            # A pass ends at its furthest object stop inside the window; ending the pass
+            # by range rather than by breaking out keeps the adapter's generator intact.
+            end = max((min(stop[o], we) if step == 1 else max(stop[o], we)) for o in group)
+            end = end if (end - ws) * step > 0 else ws
+            if k:
+                progress["total"] += max(0, (end - front) * step)
+            last = self._run_pass(job, ws, end, group, stop, anchors, progress, front)
+            done = min(done, last) if step == 1 else max(done, last)
+            reached = max(reached, last) if step == 1 else min(reached, last)
+        progress["front"] = reached
+        return done
+
+    def _run_pass(
+        self,
+        job: str,
+        ws: int,
+        end: int,
+        objs: list[str],
+        stop: dict[str, int],
+        anchors: dict[str, list[int]],
+        progress: dict[str, float],
+        front: int,
+    ) -> int:
+        """One adapter pass over ws..end; returns the last frame it finished. Frames up to
+        `front` were counted in progress by an earlier window."""
+        _, store, _ = self._need_session()
+        step = 1 if end >= ws else -1
+        last_done = ws
+        if end == ws:
             return last_done
-        direction = "fwd" if step == 1 else "bwd"
-        for fm in self.adapter.propagate(self._idx(ws), self._idx(we), direction, objs):
+        direction: Direction = "fwd" if step == 1 else "bwd"
+        for fm in self.adapter.propagate(self._idx(ws), self._idx(end), direction, objs):
             if job in self.cancelled:
                 raise Cancelled
             assert self.session is not None
             f = self.session[0] + fm.frame
             if f == ws:
                 continue  # the seed frame is never rewritten
-            masks, scores = {}, {}
-            for r in fm.masks:
-                if r.obj in objs and (stop[r.obj] - f) * step >= 0 and f not in anchors[r.obj]:
-                    masks[r.obj] = r.mask
-                    if r.score is not None:
-                        scores[r.obj] = r.score
-            if masks:
-                v = store.put_frame(f, masks, "propagate", job, scores)
+            keep = [
+                r
+                for r in fm.masks
+                if r.obj in objs and (stop[r.obj] - f) * step >= 0 and f not in anchors[r.obj]
+            ]
+            if keep:
+                masks, scores, logits = self._outputs(keep)
+                v = store.put_frame(f, masks, "propagate", job, scores, logits)
                 self.notify("mask_ready", frame=f, objs=list(masks), version=max(v.values()))
             last_done = f
+            if (f - front) * step <= 0:
+                continue  # overlap frame, counted when an earlier window reached it
             progress["done"] += 1
             elapsed = time.monotonic() - progress["t0"]
             self.notify(
@@ -365,8 +442,6 @@ class Engine:
                 total=int(progress["total"]),
                 fps=round(progress["done"] / elapsed, 2) if elapsed > 0 else 0.0,
             )
-            if all((stop[o] - f) * step <= 0 for o in objs):
-                break
         return last_done
 
 

@@ -17,7 +17,7 @@ Runtime dependencies named in the PRD (sections 3, 4, 13). Any addition needs ap
 | torchvision 0.25.0+cu128 | engine (Windows only; sam3 calls `torchvision.ops.roi_align` on CUDA, arrives via timm) | BSD-3 | Already a transitive dependency; listed directly in B2 (2026-10-13) only to force the cu128 build instead of PyPI's CPU wheel |
 | triton-windows | engine (Windows only) | MIT | PRD 3 |
 | sam3 (pinned commit) | engine (Windows only) | SAM License | PRD 3 |
-| zstandard | store (mask logits, PRD 8) | BSD-3 | PRD 8; approved by the user 2026-10-12, add with `uv add zstandard` in B3 |
+| zstandard | store (mask logits, PRD 8) | BSD-3 | PRD 8; approved by the user 2026-10-12; added in B3 (`zstandard>=0.23`, locked 0.25.0) |
 | einops | engine (Windows only; sam3 imports it, upstream does not declare it) | MIT | approved by the user 2026-10-12 (B1) |
 | psutil | engine (Windows only; sam3 imports it, upstream does not declare it) | BSD-3 | approved by the user 2026-10-12 (B1) |
 | jsonschema | export (`.rbj` validation, A10) | MIT | PRD 10.3; approved by the user 2026-10-12, add with `uv add` when A10 starts |

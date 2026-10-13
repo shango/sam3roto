@@ -16,6 +16,7 @@ from typing import Any
 
 import numpy as np
 
+from sam3roto.store import logits as logits_blob
 from sam3roto.store import rle
 
 SCHEMA = """
@@ -49,6 +50,7 @@ class MaskRecord:
     source: str
     job: str | None
     stale: bool
+    logits: np.ndarray | None = None  # only when read with `logits=True` and stored
 
 
 def _now() -> str:
@@ -103,10 +105,14 @@ class MaskStore:
         source: str,
         job: str,
         scores: Mapping[str, float] | None = None,
+        logits: Mapping[str, np.ndarray] | None = None,
     ) -> dict[str, int]:
-        """Write every object's mask for one frame in one transaction. Returns versions."""
+        """Write every object's mask (and logits, if given) for one frame in one
+        transaction. Returns versions."""
         if source not in SOURCES:
             raise ValueError(f"unknown source {source!r}")
+        # Compress outside the write lock; UI readers keep reading meanwhile.
+        blobs = {o: logits_blob.encode(a) for o, a in (logits or {}).items() if o in masks}
         versions: dict[str, int] = {}
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -117,13 +123,15 @@ class MaskStore:
                 ).fetchone()
                 h, w = m.shape
                 self.db.execute(
-                    "INSERT INTO masks (obj, frame, version, rle, h, w, area, score, source, job)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO masks"
+                    " (obj, frame, version, rle, logits, h, w, area, score, source, job)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         obj,
                         frame,
                         cur + 1,
                         rle.encode(m),
+                        blobs.get(obj),
                         h,
                         w,
                         int(np.count_nonzero(m)),
@@ -156,18 +164,27 @@ class MaskStore:
 
     # Reads ----------------------------------------------------------------
 
-    def get(self, obj: str, frame: int) -> MaskRecord | None:
-        """Current (highest) version for (obj, frame)."""
+    def get(self, obj: str, frame: int, logits: bool = False) -> MaskRecord | None:
+        """Current (highest) version for (obj, frame); `logits=True` also decodes logits."""
+        col = "logits" if logits else "NULL"
         row = self.db.execute(
-            "SELECT version, rle, h, w, score, source, job, stale FROM masks"
-            " WHERE obj = ? AND frame = ? ORDER BY version DESC LIMIT 1",
+            f"SELECT version, rle, h, w, score, source, job, stale, {col}"
+            " FROM masks WHERE obj = ? AND frame = ? ORDER BY version DESC LIMIT 1",
             (obj, frame),
         ).fetchone()
         if row is None:
             return None
-        version, counts, h, w, score, source, job, stale = row
+        version, counts, h, w, score, source, job, stale, blob = row
         return MaskRecord(
-            obj, frame, version, rle.decode(counts, h, w), score, source, job, bool(stale)
+            obj,
+            frame,
+            version,
+            rle.decode(counts, h, w),
+            score,
+            source,
+            job,
+            bool(stale),
+            logits_blob.decode(blob) if blob is not None else None,
         )
 
     def frames(self, obj: str) -> list[int]:

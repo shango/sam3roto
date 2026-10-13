@@ -1,4 +1,4 @@
-"""`SamAdapter`: the only code that talks to sam3 (PRD 7).
+"""`SamAdapter`: the only code that talks to sam3 (PRD 7, decision 0007).
 
 Coordinates in and out are model-frame pixels. Frame arguments are session indices
 (0-based within the folder passed to `open`); the engine maps plate frames to indices.
@@ -19,7 +19,7 @@ Direction = Literal["fwd", "bwd"]
 class MaskResult:
     obj: str
     mask: np.ndarray  # (H, W) bool, model-frame resolution
-    logits: np.ndarray | None = None
+    logits: np.ndarray | None = None  # low-resolution logits covering the whole frame
     score: float | None = None
 
 
@@ -43,7 +43,7 @@ class SamAdapter(Protocol):
         ...
 
     def add_box(self, frame: int, obj: str, box: tuple[float, float, float, float]) -> MaskResult:
-        """Box prompt as (x0, y0, x1, y1)."""
+        """Box prompt as (x0, y0, x1, y1) for this one object."""
         ...
 
     def add_concept(self, frame: int, text: str, score_threshold: float) -> list[MaskResult]:
@@ -53,8 +53,15 @@ class SamAdapter(Protocol):
 
     def rename_object(self, old: str, new: str) -> None: ...
 
-    def add_mask(self, frame: int, obj: str, mask: np.ndarray) -> None:
-        """Seed `obj` with a mask, used to start a chunk window."""
+    def add_mask(self, frame: int, obj: str, mask: np.ndarray, concept: str | None = None) -> None:
+        """Carry `obj` into a new window from its mask on the restart frame. `concept` is
+        the text prompt that created it, if it is still tracked by that text (decision
+        0007); None for clicked, boxed and corrected objects."""
+        ...
+
+    def passes(self, objs: list[str]) -> list[list[str]]:
+        """Split `objs` into the propagation passes this session needs, in order. Each
+        `propagate` call takes the objects of one pass."""
         ...
 
     def propagate(

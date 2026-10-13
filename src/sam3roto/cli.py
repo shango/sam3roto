@@ -177,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
     e = sub.add_parser("export", help="write Cryptomatte and alpha EXRs (PRD 10)")
     e.add_argument("project", type=Path)
     e.add_argument("--out", type=Path, help="default <project>/exports")
-    e.add_argument("--coverage", choices=("mask", "splines"), default="mask")
+    e.add_argument("--coverage", choices=("logits", "mask", "splines"), default="logits")
     e.add_argument("--first", type=int)
     e.add_argument("--last", type=int)
     e.add_argument("--no-crypto", action="store_true")

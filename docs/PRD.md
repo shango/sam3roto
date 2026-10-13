@@ -267,34 +267,38 @@ Then `uint8 = round(clamp(V, 0, 1) * 255)`.
 
 ## 7. Segmentation engine spec
 
-The engine wraps the official SAM 3.1 video predictor behind a small adapter so the rest of the app never touches sam3 APIs directly. If the upstream API changes, only `sam3roto.engine.adapter` changes.
+The engine wraps the official SAM 3.1 video predictor behind a small adapter so the rest of the app never touches sam3 APIs directly. If the upstream API changes, only the SAM 3.1 adapter (`sam3roto.engine.sam3_adapter`) changes.
 
 **Tunables.** Every SAM 3.1 builder and tracker setting the app exposes (compile, max objects, multiplex bucket, FlashAttention 3, thresholds, recondition interval, chunking) is specified in `docs/PERFORMANCE.md` section 6.1 and passed to the engine through `engine.configure`. The adapter reads them at `open`; settings tagged `restart` rebuild the predictor.
 
-**Upstream API (verified in README, rest confirmed in M0).** The predictor is built with `build_sam3_video_predictor()` and driven through `handle_request()` with request dicts such as `start_session` (with a `resource_path` that is a JPEG folder or MP4) and `add_prompt` (with `session_id`, `frame_index`, and a text prompt) ([sam3 README](https://github.com/facebookresearch/sam3)). Point and box prompts, propagation, object removal, and session close are shown in the SAM 3.1 notebook `examples/sam3.1_video_predictor_example.ipynb`. M0 must record the exact request names and output shapes in `docs/sam3_api_notes.md` before M1 starts.
+**Upstream API (confirmed in M0, `docs/sam3_api_notes.md`).** The SAM 3.1 predictor is built with `build_sam3_multiplex_video_predictor(checkpoint_path=...)` (never without a path: that downloads) and driven through `handle_request()` with request dicts such as `start_session` (with a `resource_path` that is a JPEG folder or MP4) and `add_prompt` (with `session_id`, `frame_index`, and a text prompt) ([sam3 README](https://github.com/facebookresearch/sam3)). Point and box prompts, propagation, object removal, and session close are shown in the SAM 3.1 notebook `examples/sam3.1_video_predictor_example.ipynb`. The exact request names, output shapes and the upstream behaviour the adapter works around are in `docs/sam3_api_notes.md`.
 
-**Adapter interface (`SamAdapter`)**
+**Adapter interface (`SamAdapter`, `sam3roto.engine.adapter`)**
 
 ```python
 class SamAdapter(Protocol):
     def open(self, frames_dir: Path, frame_count: int) -> None: ...
-    def add_points(self, frame: int, obj: int, pts: list[tuple[float, float]], labels: list[int]) -> MaskResult: ...
-    def add_box(self, frame: int, obj: int, box: tuple[float, float, float, float]) -> MaskResult: ...
-    def add_concept(self, frame: int, text: str) -> list[MaskResult]: ...   # one per instance
-    def add_mask(self, frame: int, obj: int, mask: np.ndarray) -> None: ...   # chunk seeding
+    def add_points(self, frame: int, obj: str, pts: list[tuple[float, float]], labels: list[int]) -> MaskResult: ...
+    def add_box(self, frame: int, obj: str, box: tuple[float, float, float, float]) -> MaskResult: ...
+    def add_concept(self, frame: int, text: str, score_threshold: float) -> list[MaskResult]: ...  # one per instance
+    def rename_object(self, old: str, new: str) -> None: ...   # adapter key -> app id
+    def add_mask(self, frame: int, obj: str, mask: np.ndarray, concept: str | None = None) -> None: ...  # window restart
+    def passes(self, objs: list[str]) -> list[list[str]]: ...   # one propagation pass per object group
     def propagate(self, start: int, end: int, direction: Literal['fwd', 'bwd'],
-                  objs: list[int] | None) -> Iterator[FrameMasks]: ...
-    def remove_object(self, obj: int) -> None: ...
+                  objs: list[str] | None) -> Iterator[FrameMasks]: ...
+    def remove_object(self, obj: str) -> None: ...
     def close(self) -> None: ...
 ```
 
-`MaskResult` carries the binary mask, the mask logits if the predictor exposes them (else `None`), and a score. Coordinates in and out of the adapter are model-frame pixels; the engine converts to and from plate pixels.
+`MaskResult` carries the binary mask, the mask logits (SAM 3.1: 288x288 covering the whole frame), and a score. Coordinates in and out of the adapter are model-frame pixels; the engine converts to and from plate pixels.
+
+**Object groups (decision 0007).** SAM 3.1 tracks text-prompted objects with its detector pass and clicked objects with a tracker-only pass, and cannot mix them in one pass. Each text prompt's objects form a text group (until the artist clicks or boxes one of them); clicked, boxed and corrected objects form the click group. A propagation runs one pass per group over each window; each object is written once per frame. A box prompt is one object: it goes to the tracker as two corner points.
 
 **Object IDs.** The app owns stable object IDs (`obj_0001`...). The adapter keeps a two-way map to SAM's integer IDs per session. Concept prompts return new SAM IDs, which the engine registers as new app objects and announces via `objects_added`.
 
 **Anchors.** Every frame with a user prompt for an object is an anchor for that object. Propagation for that object stops before the next anchor in its direction (FR-SEG-06). Locked objects are excluded from propagation.
 
-**Chunking and memory.** Shots longer than `chunk_len` (default 200 frames, tuned in M0) run in windows with a 10-frame overlap. Each window opens its own session; the next window is seeded with `add_mask` from the last finished frame of the previous one. Masks inside the overlap come from the later window. If CUDA runs out of memory, the engine frees the session, halves `chunk_len`, and retries once, then reports `E_OOM`.
+**Chunking and memory (decisions 0006, 0007).** Shots longer than `chunk_len` (PRF-R02, default 200 frames; the VRAM estimator may pick a shorter window) run in windows with a 10-frame overlap. Each window opens its own session and restarts every object still visible on its first frame (the restart frame) from the mask the previous window wrote there. SAM 3.1 has no `add_mask`, so a text group re-runs its text on the restart frame and each carried object takes the detection that overlaps its mask most (mask IoU 0.5 or more; unmatched carried objects join the click group for that window), and a click object is seeded with up to 3 clicks at the most interior points of its mask plus one per separate piece, then up to 4 correction clicks until SAM reproduces the mask (IoU 0.98). Objects empty on the restart frame are not carried. Masks inside the overlap come from the later window. The engine caps PyTorch below the free GPU memory minus the VRAM reserve (PRF-G04), so running out is a clean CUDA out-of-memory error: the engine frees the session, halves `chunk_len`, and retries once, then reports `E_OOM`.
 
 **Mask writes.** The inference worker encodes each frame's masks to RLE and writes them to `masks.sqlite` in one transaction per frame, then sends `mask_ready`. The UI reads masks from SQLite, never over the pipe.
 
@@ -391,7 +395,7 @@ CREATE TABLE masks (
   frame INTEGER NOT NULL,
   version INTEGER NOT NULL,
   rle BLOB NOT NULL,          -- COCO RLE (pycocotools), model-frame resolution
-  logits BLOB,                -- optional float16 at 1/4 res, zstd-compressed
+  logits BLOB,                -- optional float16 at the model's own size (SAM 3.1: 288x288), zstd
   h INTEGER NOT NULL, w INTEGER NOT NULL,
   area INTEGER NOT NULL, score REAL,
   source TEXT NOT NULL,       -- 'prompt' | 'propagate' | 'merge' | 'split'
@@ -402,6 +406,8 @@ CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT, started TEXT, finished TEXT, 
 ```
 
 The current mask for (obj, frame) is the highest version. Undoing a propagation deletes the versions that job created. A cleanup command keeps only the last 3 versions per (obj, frame).
+
+**Logits (decision 0007).** Stored as SAM 3.1 makes them (288x288 float16 covering the whole frame, about 6 times smaller than 1/4 resolution of a UHD plate, same information) and upsampled on read exactly as SAM 3.1 does (bilinear, half-pixel centres). Blob layout (`sam3roto.store.logits`, version byte 1): zstd of magic `S3LG`, version, height and width (uint16), then float16 values in row order. The PRF-R09 threshold and export coverage (PRD 10.1 a) read them.
 
 **Schema version 2 (v1.1).** `project.json` gains `mode`, `plate.kind`, `plate.source_colorspace`, a `performance` block (preset and overrides per mode, PERFORMANCE 2) and `reconstructions` (PRD_3D 8). Migration 1 to 2 with a fixture, per the rules below.
 
@@ -589,7 +595,7 @@ UI responsiveness targets are fixed now; model-dependent targets are provisional
 | NFR-03 | Single-frame prompt preview | Measured in M0; provisional goal under 1 s after session open | Provisional |
 | NFR-04 | Propagation throughput | Measured in M0 per GPU, objects, resolution; shown live as fps | Provisional |
 | NFR-05 | Spline solve throughput | At least 10 frames/s per shape of 32 points on a modern 8-core CPU | Fixed, verified in M5 |
-| NFR-06 | Max shot size supported | 4K, 1000 frames, 32 objects (with chunking) | Fixed, verified in M3 |
+| NFR-06 | Max shot size supported | 4K, 500 frames, 32 objects (with chunking); longer shots get a warning at import (decision 0006) | Fixed, verified in M3 |
 | NFR-07 | App cold start to usable window | Under 10 s, model loading continues in the background | Fixed |
 | NFR-08 | Crash safety | Kill the engine or the app at any moment: reopen loses at most the in-flight frame | Fixed, tested |
 | NFR-09 | Determinism | Same inputs + same model + same GPU: masks IoU at least 0.999 between runs | Fixed, tested |

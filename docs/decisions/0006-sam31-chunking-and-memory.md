@@ -1,6 +1,6 @@
 # 0006: SAM 3.1 chunking, seeding and memory controls (PRD 7, NFR-06, PERFORMANCE 6.1)
 
-Date: 2026-10-13. Status: **accepted by the project owner 2026-10-13**, all items, with the logits option for PRF-R09 (approval 5). Supersedes PRD 7 (`add_mask` seeding) and NFR-06 (frame count) where they differ, until the PRD and PERFORMANCE.md edits land with B3. Evidence: the B2 spike on the RTX A4500 20 GB, `docs/sam3_api_notes.md` "Spike results (B2)", raw results in `plates/spike_out/`.
+Date: 2026-10-13. Status: **accepted by the project owner 2026-10-13**, all items, with the logits option for PRF-R09 (approval 5). Supersedes PRD 7 (`add_mask` seeding) and NFR-06 (frame count) where they differ; the PRD and PERFORMANCE.md edits landed with B3. **Item 3 is replaced by decision 0007** (SAM 3.1 cannot run a text prompt and clicks in one pass), and item 2 gained correction clicks there. Evidence: the B2 spike on the RTX A4500 20 GB, `docs/sam3_api_notes.md` "Spike results (B2)", raw results in `plates/spike_out/`.
 
 ## Problem
 

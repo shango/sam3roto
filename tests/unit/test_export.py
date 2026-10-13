@@ -1,4 +1,5 @@
-"""PRD 10 exports: per-object alpha (FR-EXP-02), shot export, manifest (FR-EXP-01/06/07)."""
+"""PRD 10 exports: per-object alpha (FR-EXP-02), shot export, manifest (FR-EXP-01/06/07),
+coverage sources (PRD 10.1: logits, mask, splines)."""
 
 import json
 from pathlib import Path
@@ -17,7 +18,9 @@ from sam3roto.export.cryptomatte import resolve_layers
 from sam3roto.export.shot import ExportSettings, export_shot
 from sam3roto.splines import storage
 from sam3roto.splines.bezier import rasterize
+from sam3roto.splines.cleanup import cleanup, upscale
 from sam3roto.splines.pipeline import SolvedShape
+from sam3roto.store import logits as lg
 from sam3roto.store.masks import MaskStore
 
 W, H, FRAMES = 160, 100, 3
@@ -79,7 +82,7 @@ def test_alpha_is_half_channel_a_with_plate_windows(tmp_path: Path) -> None:
 def test_shot_export_mask_coverage(project: Path, tmp_path: Path) -> None:
     """FR-EXP-01/02/06: crypto decodes to the layer-resolved alphas; holdouts in both."""
     out = tmp_path / "exports"
-    manifest_path = export_shot(project, ExportSettings(out_dir=out))
+    manifest_path = export_shot(project, ExportSettings(out_dir=out, coverage="mask"))
     proj = Project.load(project)
     names = {o.id: o.name for o in proj.objects}
     first, last = proj.plate.first, proj.plate.last
@@ -114,6 +117,36 @@ def test_shot_export_mask_coverage(project: Path, tmp_path: Path) -> None:
     assert str(first + 1) not in by_name["tree"]["mask_versions"]
     assert by_name["person"]["holdouts"] == [by_name["tree"]["id"]]
     assert m["layer_order"] == proj.layer_order
+
+
+def test_shot_export_logits_coverage(project: Path, tmp_path: Path) -> None:
+    """PRD 10.1 coverage source (a), the default: sigmoid of the upsampled logits; frames
+    stored without logits fall back to the cleaned mask (decision 0003 item 4)."""
+    folder = tmp_path / "sh030.s3r"
+    proj = Project.load(project)
+    proj.objects = proj.objects[:1]
+    proj.layer_order = [proj.objects[0].id]
+    proj.save(folder)
+    car = proj.objects[0].id
+    first = proj.plate.first
+    yy, xx = np.mgrid[:16, :16]
+    logits = (6.0 - np.hypot(xx - 6.5, yy - 7.5)) * 2.0  # a soft disc, 16x16 like SAM's 288
+    store = MaskStore(folder / "masks.sqlite")
+    job = store.start_job("propagate")
+    disc = lg.to_mask(logits, H, W)
+    store.put_frame(first, {car: disc}, "propagate", job, None, {car: logits})
+    store.put_frame(first + 1, {car: _disc(60, 50, 25)}, "propagate", job)
+    store.close()
+    st = ExportSettings(out_dir=tmp_path / "x", crypto=False, first=first, last=first + 1)
+    assert st.coverage == "logits"
+    m = json.loads(export_shot(folder, st).read_text())
+    assert m["coverage_source"] == "logits"
+    a0 = _read(tmp_path / "x" / f"sh030_car.{first:04d}.exr")[1][..., 0]
+    np.testing.assert_allclose(a0, lg.coverage(logits, H, W), atol=1e-3)  # HALF
+    assert 0.0 < a0.min() < 0.01 and a0.max() > 0.99 and ((a0 > 0.01) & (a0 < 0.99)).any()
+    a1 = _read(tmp_path / "x" / f"sh030_car.{first + 1:04d}.exr")[1][..., 0]
+    expected = cleanup(upscale(_disc(60, 50, 25), H, W))
+    np.testing.assert_allclose(a1, expected, atol=1e-3)
 
 
 def test_shot_export_frame_range_and_templates(project: Path, tmp_path: Path) -> None:

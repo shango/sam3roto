@@ -39,7 +39,7 @@ Rule: no code path on Linux may import `torch` or `sam3`. The engine runs on Lin
 | --- | --- | --- |
 | B1 | `uv sync --extra engine` with torch 2.10.0+cu128, triton-windows, sam3 pinned commit (done 2026-10-12) | 3, M0 |
 | B2 | M0 spike: SAM 3.1 on a real 2K EXR shot; write `docs/sam3_api_notes.md`; record fps and peak VRAM | M0 |
-| B3 | Real `Sam31Adapter` behind `SamAdapter`; GPU tests (`-m gpu`) | 7, 14 |
+| B3 | Real `Sam31Adapter` behind `SamAdapter`; GPU tests (`-m gpu`) (done 2026-10-13, decision 0007) | 7, 14 |
 | B3a | LTX-2.5 Alpha Gen spike (decision 0004, proposed): Alpha Gen on an ELOT0191 crop vs SAM 3.1 logits coverage; peak VRAM, time per 121-frame chunk, INT8 vs NVFP4, cached empty-prompt check, edge comparison in Nuke. **Needs an RTX 5090**, not the A4000. Build 0004 items 1 to 5 only if it wins | 2, 10.1, 0004 |
 | B4 | Revisit decision 0002 (spline flow prediction, re-key) on real SAM masks, then freeze `tests/thresholds.toml` from real measurements | 9, 14 |
 | B5 | UI end-to-end with real engine, named pipes (`AF_PIPE`), preflight | M2, M3 |
@@ -70,6 +70,8 @@ Per PRD 17.2: one branch per milestone, `m<N>-<topic>`, merged to `main` when it
 Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
+
+- 2026-10-13 (session 6, B3 on `m0-sam31-spike`): B3 probes (`tools/sam3_probe_b3.py`) showed SAM 3.1 cannot mix text and clicked objects in one pass, so decision 0007 (accepted): object groups with one pass each, boxes as tracker corner points, text windows restart by re-running the text (IoU 0.995+), click windows by interior plus correction clicks (fixes a 0.42 headrest), logits stored at 288x288. Real `Sam31Adapter` (background load, VRAM cap, warm-up, autocast per thread, logits from all three upstream paths), engine passes per group, PRF-R09 via logits, export coverage from logits by default, `zstandard` added, progress overlap fix. GPU tests 9/9 on ELOT0191; CLI end to end on the real engine (M1 exit for Phase B): 240 frames, both directions, 2 windows each way, 2 min 38 s, logits reproduce masks exactly. PRD 7/8, NFR-06, PERFORMANCE 6.1 (PRF-R16 added as a Project setting), PRD_3D (single image, Single view / Multi-view switch, owner's request) updated.
 
 - 2026-10-13 (session 5, B2 in progress on `m0-sam31-spike`): the session 4 "crash" was an external power-off of the Shadow cloud PC, nothing broken. Driver 597.16 confirmed. Four Windows/3.1 fixes in `sam3_compat` plus the torchvision cu128 pin; clicks, box, determinism, point seeding of chunks (IoU 0.999) and offload measured (`docs/sam3_api_notes.md`). Text-prompt crash fixed (detector window one frame short, fix 5); text at detector batch 4: 4.4 fps, 12.5 GB. 500 frames with 4 objects does not fit 20 GB unchunked (user: shots never exceed 500 frames). Decision 0006 accepted (PRF-R09 via stored logits); next is B3.
 
