@@ -107,7 +107,8 @@ def test_shot_export_mask_coverage(project: Path, tmp_path: Path) -> None:
     assert person_a[tree_m].max() < 0.01
 
     m = json.loads(manifest_path.read_text())
-    assert m["export_manifest_version"] == 1
+    assert m["export_manifest_version"] == 2
+    assert m["files"]["rbj"] is None  # no object has splines
     assert m["coverage_source"] == "mask"
     assert m["frames"] == [first, last]
     assert m["app_version"] == proj.app_version and m["model"] == proj.model

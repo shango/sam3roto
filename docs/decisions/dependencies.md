@@ -20,7 +20,7 @@ Runtime dependencies named in the PRD (sections 3, 4, 13). Any addition needs ap
 | zstandard | store (mask logits, PRD 8) | BSD-3 | PRD 8; approved by the user 2026-10-12; added in B3 (`zstandard>=0.23`, locked 0.25.0) |
 | einops | engine (Windows only; sam3 imports it, upstream does not declare it) | MIT | approved by the user 2026-10-12 (B1) |
 | psutil | engine (Windows only; sam3 imports it, upstream does not declare it) | BSD-3 | approved by the user 2026-10-12 (B1) |
-| jsonschema | export (`.rbj` validation, A10) | MIT | PRD 10.3; approved by the user 2026-10-12, add with `uv add` when A10 starts |
+| jsonschema | export (`.rbj` validation, A10) | MIT | PRD 10.3; approved by the user 2026-10-12; added in A10 (`jsonschema>=4.23`, locked 4.26.0). Brings `referencing` (MIT), `jsonschema-specifications` (MIT) and `rpds-py` (MIT) |
 | LTX-2.5 22B distilled + IC-LoRA Alpha Gen (weights) | engine matte pass (decision 0004) | LTX-2.x Community License (free under 10M USD ARR) | Decision 0004; approved by the user 2026-10-12. Weights gated, never in the app installer; ship the license text |
 
 Transitive dependencies of `sam3` (pinned commit, see `docs/sam3_api_notes.md`). Not used directly by our code, but they ship in the installer. Licenses to re-check against the installed wheels in B7:
