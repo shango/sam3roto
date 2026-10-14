@@ -109,8 +109,9 @@ def test_rbj_content(project: Path, tmp_path: Path) -> None:
     assert (hole["first"], hole["last"]) == (first + 2, proj.plate.last)
     assert [k["frame"] for k in person["shapes"][0]["keys"]] == [first, first + 3, first + 5]
     pts = person["shapes"][0]["keys"][2]["points"]
-    assert pts[0][:2] == [108.0, 33.1235]  # 4 decimals
-    assert np.allclose(np.array(outer["keys"][1]["points"]), _square(22, 20, 60))
+    assert pts[0][:2] == [108.5, 33.6235]  # 4 decimals, measured from the plate corner
+    # Internal splines centre pixels on whole numbers; the file measures from the corner.
+    assert np.allclose(np.array(outer["keys"][1]["points"]), _square(22, 20, 60) + 0.5)
 
 
 def test_rbj_layer_order_follows_project(project: Path, tmp_path: Path) -> None:
@@ -138,7 +139,7 @@ def test_rbj_frame_range_clips_and_keys_both_ends(project: Path, tmp_path: Path)
     src = storage.load(project / "splines" / f"{proj.objects[1].id}.json")["shapes"][0]
     keys = {k["frame"]: np.asarray(k["points"]) for k in src["keys"]}
     for k in person["keys"]:
-        expect = interpolate_keys(keys, k["frame"], k["frame"])[0]
+        expect = interpolate_keys(keys, k["frame"], k["frame"])[0] + 0.5
         np.testing.assert_allclose(k["points"], expect, atol=5e-5)
     hole = doc["layers"][0]["shapes"][1]
     assert (hole["first"], hole["last"]) == (f0 + 2, f0 + 4)

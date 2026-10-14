@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://sam3roto.internal/schemas/rbj_v1.schema.json",
   "title": "SAM 3 Roto spline file (.rbj) version 1",
-  "description": "PRD 10.3. All objects of one export. Plate pixels, origin top-left, y down. Each point is [x, y, in_x, in_y, out_x, out_y] with absolute handle positions. Rules JSON Schema cannot express (key point counts equal point_count, key frames inside the shape's range and increasing, unique ids) are checked by sam3roto.export.rbj.validate.",
+  "description": "PRD 10.3. All objects of one export. Plate pixels measured from the plate's top-left corner (the plate covers 0..width by 0..height; pixel (i, j) is centred on (i + 0.5, j + 0.5)), y down. Each point is [x, y, in_x, in_y, out_x, out_y] with absolute handle positions. Rules JSON Schema cannot express (key point counts equal point_count, key frames inside the shape's range and increasing, unique ids) are checked by sam3roto.export.rbj.validate.",
   "type": "object",
   "required": ["rbj_version", "source", "plate", "coords", "layers"],
   "additionalProperties": false,

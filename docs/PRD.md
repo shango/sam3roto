@@ -506,7 +506,7 @@ One sequence per object: `{shot}_{object}.{frame:04d}.exr`, single channel `A`, 
 
 ### 10.3 `.rbj` spline file
 
-One JSON file per export holding all objects. Coordinates are plate pixels, origin top-left, y down. Handles are absolute positions. RotoBridge consumes the same file; if the RotoBridge spec differs, an adapter maps it and this schema stays the app's contract.
+One JSON file per export holding all objects. Coordinates are plate pixels measured from the plate's top-left corner, y down: the plate covers 0 to width by 0 to height and pixel (i, j) is centred on (i + 0.5, j + 0.5), as in Nuke and Silhouette (decision 0011). Handles are absolute positions. RotoBridge consumes the same file; if the RotoBridge spec differs, an adapter maps it and this schema stays the app's contract.
 
 ```json
 {

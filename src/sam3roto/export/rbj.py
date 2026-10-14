@@ -1,7 +1,8 @@
 """`.rbj` spline file (PRD 10.3, FR-EXP-03): every object's splines in one JSON file.
 
 Built from the solved shapes in `splines/<obj>.json` and the project (names, colours, layer
-order, plate). Plate pixels, origin top-left, y down, absolute handles; layer `order` 1 is the
+order, plate). Plate pixels measured from the plate's top-left corner (pixel (i, j) is centred
+on (i + 0.5, j + 0.5); decision 0011 item 1), y down, absolute handles; layer `order` 1 is the
 front layer (`Project.layer_order` is front to back). Every written file is validated against
 `schemas/rbj_v1.schema.json` and the rules JSON Schema cannot express (`validate`).
 """
@@ -27,6 +28,9 @@ RBJ_VERSION = 1
 COORDS = "pixels_top_left_y_down"
 SCHEMA = "rbj_v1.schema.json"
 DECIMALS = 4  # 1e-4 px, as `splines/<obj>.json`
+# Internal splines centre pixel i on i (mask arrays, `splines.bezier.rasterize`); `.rbj`
+# measures from the plate's corner, as Nuke and Silhouette do (decision 0011 item 1).
+TO_CORNER = 0.5
 _NUMBERS = re.compile(r"\[\s*(-?[0-9][-0-9.eE+]*(?:,\s*-?[0-9][-0-9.eE+]*)*)\s*\]")
 
 
@@ -98,7 +102,10 @@ def _shape(s: dict[str, Any], first: int, last: int) -> dict[str, Any] | None:
         "point_count": s["point_count"],
         "first": lo,
         "last": hi,
-        "keys": [{"frame": f, "points": np.round(out[f], DECIMALS).tolist()} for f in sorted(out)],
+        "keys": [
+            {"frame": f, "points": np.round(out[f] + TO_CORNER, DECIMALS).tolist()}
+            for f in sorted(out)
+        ],
     }
 
 
