@@ -62,7 +62,7 @@ Never fit each frame independently.
 - Fit topology once on a key frame: fixed point count, clockwise, Schneider fit (or VTracer, MIT). Never Potrace (GPL).
 - Track: DIS flow sampled inside and outside the curve (Agarwala et al. 2004), least-squares energy (contour distance, flow, spacing, acceleration), then apply only the normal component of each correction.
 - Re-key only at artist-marked frames, aligned by best cyclic shift and direction, never by index.
-- Savitzky-Golay smoothing, then RDP key reduction (`key_tol` 0.5 px) as in rotobot-nuke (MIT; port, don't depend).
+- Savitzky-Golay smoothing, then RDP key reduction (`key_tol` 1.0 px, decision 0008) as in rotobot-nuke (MIT; port, don't depend).
 - Metrics gated in tests: tangential slide p95, fit IoU, key density, topology churn. Thresholds in `tests/thresholds.toml`, only ever tightened.
 
 ## Outputs (PRD section 10)

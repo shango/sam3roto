@@ -142,4 +142,4 @@ First frame arrives about 9.9 s after the request: the builder's `hotstart_delay
 
 ### Logits
 
-Reachable inside the model, not in `outputs`: `_convert_low_res_mask_to_video_res` receives per-object logits (288, 288) float32 (range seen -8.0 to 5.2); `build_outputs` receives `tracker_low_res_masks_global` (1, 288, 288) float32 clamped to -1024..1024. 288x288 is square: the adapter resizes to 1/4 plate resolution with the plate's aspect before storing float16 (PRD 8).
+Reachable inside the model, not in `outputs`: `_convert_low_res_mask_to_video_res` receives per-object logits (288, 288) float32 (range seen -8.0 to 5.2); `build_outputs` receives `tracker_low_res_masks_global` (1, 288, 288) float32 clamped to -1024..1024. 288x288 is square while plates are not; the adapter stores the logits at 288x288, float16 (decision 0007 item 4), and `store.logits.upsample` resizes them to any plate or crop size with the plate's aspect.

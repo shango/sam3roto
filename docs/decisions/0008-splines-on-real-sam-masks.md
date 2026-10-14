@@ -1,6 +1,6 @@
 # 0008: Splines on real SAM 3.1 masks (B4 revisit of decision 0002)
 
-Date: 2026-10-13. Status: **accepted** (all five approvals, project owner, 2026-10-13). Revisits decision 0002 as it required ("must be revisited on the GPU box with real SAM 3.1 masks before thresholds are frozen"). Evidence: ELOT0191 (UHD 3840x2160, 240 frames, SAM 3.1 logits from B3), `tools/spline_real.py`, raw results in `plates/b4/` (not in git).
+Date: 2026-10-13. Status: **accepted** (all five approvals, project owner, 2026-10-13; approvals 6 to 8 on 2026-10-14). Revisits decision 0002 as it required ("must be revisited on the GPU box with real SAM 3.1 masks before thresholds are frozen"). Evidence: ELOT0191 (UHD 3840x2160, 240 frames, SAM 3.1 logits from B3), `tools/spline_real.py`, raw results in `plates/b4/` (not in git).
 
 ## Problem
 
@@ -141,6 +141,31 @@ Every frame comes out as a key (key density about 100 per 100 frames) because th
 
 The fix belongs in stage 1, before the fit: temporal smoothing of the logits (flow-compensated, as PRD 9 stage 1 step 4 already allows for "chatter" objects). Proposed as follow-up work, measured with the jitter metric `tools/spline_real.py` now reports; key density stays "reported, no gate".
 
+#### Item 6, measured in session 10 (2026-10-14, branch `m5-temporal-smoothing`)
+
+Built behind two settings, both off by default until the owner decides: `SplineJobSettings.temporal_radius` (stage 1 step 4: each frame's soft mask becomes the tent-weighted mean of its neighbours within the radius, each warped into the frame along the chained DIS flow; `splines/temporal.py`) and `TrackSettings.handle_carry_px` (stage 4 step 5: each segment keeps the previous frame's handles, moved with its anchors, unless refitting them to this frame's contour is better by more than this mean distance; a smooth anchor between a carried and a refit segment keeps the carried tangent, so the curve stays G1). Fit IoU is always measured against the unsmoothed masks.
+
+**Shot facts from the owner (2026-10-14):** ELOT0138 (kitchen) is locked off on a tripod, so its objects really are static and every key after the first few is noise. ELOT0191 (the woman in the car) was likely handheld: headrest 3's 0.9 px frame-to-frame motion is real camera shake, unchanged by smoothing, and keys on most frames are correct there.
+
+**Why keys stayed at about 100 per 100 frames:** two causes. (1) SAM's edges flicker (0.2 to 0.3 px per frame on ELOT0138) and wander slowly (about 0.5 px over tens of frames), right at `key_tol` 0.5 px. (2) Handles are refitted to the contour on every frame and move more than the points (pressure cooker: with smoothing, points alone would need 74 keys, points and handles 226).
+
+ELOT0138, locked off, key frame 1121, whole-object KLT reference (keys of 240; IoU mean / min; slide p95 against KLT):
+
+| Object | Current defaults | `temporal_radius` 2 | + `handle_carry_px` 0.25 | + `key_tol` 1.0 |
+| --- | --- | --- | --- | --- |
+| Refrigerator | 240; 0.987 / 0.985; 3.1 px | 239; 0.987 / 0.983; 1.0 | 149; 0.995 / 0.990; 1.0 | 96; same |
+| Microwave | 196; 0.995 / 0.991; 2.9 | 216; 0.997 / 0.992; 1.3 | 98; 0.997 / 0.992; 1.3 | 39; same |
+| Pressure cooker | 238; 0.988 / 0.972; 2.6 | 226; 0.972 / 0.942; 2.3 | 88; 0.986 / 0.941; 2.3 | 42; same |
+
+- Jitter p50 (second difference of exported points) on the three objects: 0.27 to 0.34 px now, 0.08 to 0.09 with radius 2, about 0.04 with radius 4. Radius 4 costs fit IoU (refrigerator mean 0.968, cooker min 0.934), so radius 2 is the proposal.
+- Handle carry alone (radius 0): keys 240, 164, 174; fit IoU rises on all three (0.994, 0.995, 0.990 mean).
+- **Pressure cooker IoU min 0.941 is an engine problem**, the same as item 9's island and block: from the 1212 window restart SAM's cooker mask leaks into the shelf below (points move up to 24 px on a static object; overlay `plates/b4/tsm_cooker_r2_hc0.25/overlay_1240.jpg`). With radius 2 the key fit needs 15 points instead of 29 on the smoother key-frame mask, and the 15-point shape follows the leak less (good for an artist, lower IoU against the leaking mask). Before 1212 its IoU is 0.988 or more. With radius 2 on by default this object would fail `rigid_iou_min` 0.95 until the engine follow-up is fixed.
+- **People improve too** (radius 2 + carry 0.25): man needs-key 14 to 0, IoU mean 0.936 to 0.969, min 0.905 to 0.948; woman needs-key 18 to 9, mean 0.955 to 0.965, min 0.874 to 0.872. Keys stay high on people (they move).
+- ELOT0191 headrest 3 (handheld): keys 240 to 217, IoU mean 0.972 to 0.990, slide p95 3.3 to 2.2 px.
+- Synthetic (car, star, blob; ground-truth slide): radius 2 halves jitter and noisy-shot slide (car static 1.77 to 0.91 px); carry 0.25 cuts keys (car scale 37 to 7, star rotate 27 to 16) with fit IoU equal or better. Every existing spline test passes with both off (defaults unchanged).
+
+**Needs the owner (session 10 proposal):** (a) make `temporal_radius` 2 the default (approval 2 covers it) and `handle_carry_px` 0.25 (new: a stage 4 change, needs approval); (b) whether `key_tol` 1.0 px should be the default instead of PRD 9's 0.5 (a PRD change; artists can already set it per object, FR-SPL-06); (c) the engine follow-up for restarts (item 9), which also clears the cooker. "A handful of keys" on a static object needs (a) and (b) together, or a longer radius that costs fit.
+
 ### 7. Logits stay the mask source (confirmed)
 
 The logits path and the stored-mask path give the same outline (IoU 0.991), and the logits contour is smooth, so the key fit reaches `fit_tol` with 13 points where the stair-stepped mask needs 28. Over time the 28-point shape follows the mask more closely (fit IoU 0.987 vs 0.972) only because it has more points. Fewer points for the same key fit is what artists want, so PRD 9 stage 1 (bilinear on logits) stands.
@@ -190,6 +215,10 @@ Done on approval: items 3 and 4 are the defaults (`TrackSettings`); every spline
 3. Person-sized, non-rigid objects (item 5): no tracker change. The slide gates stay on rigid and hard-surface objects; a gesturing person is judged by fit IoU and the drift guard, and the documented workflow is one object per body part (M3 object split).
 4. Follow-up for item 8: band-limited distance fields and IoU, with an NFR-05 test at UHD on a person-sized shape.
 5. Re-key changes from item 5: no blend into a re-key that fell back to a full refit, and a bounded slide along the outline in the identity-preserving refit before falling back.
+
+6. (2026-10-14, item 6) `temporal_radius` 2 is the default (`SplineJobSettings`), completing approval 2.
+7. (2026-10-14, item 6) `handle_carry_px` 0.25 is the default (`TrackSettings`, stage 4 step 5).
+8. (2026-10-14, item 6) `key_tol` default 1.0 px instead of 0.5 (PRD 9 and FR-SPL-06 defaults changed; projects keep the value stored per object). Until decision 0010 (neighbour negatives at click restarts, approved the same day, built after A10) clears the shelf leak, the pressure cooker's real-shot gate covers 1001-1211 (`tests/unit/test_spline_real_shots.py`).
 
 ## Artist-facing impact
 
