@@ -30,7 +30,7 @@ def _choice(value: Any, allowed: tuple[str, ...], what: str) -> None:
 class SplineSettings:
     max_points: int = 32
     fit_tol: float = 1.0
-    key_tol: float = 0.5
+    key_tol: float = 1.0  # decision 0008 approval 8 (PRD 9)
     smoothing: bool = True
 
 

@@ -27,11 +27,11 @@ class SplineJobSettings:
 
     max_points: int = 32
     fit_tol: float = 1.0
-    key_tol: float = 0.5
+    key_tol: float = 1.0
     smoothing: bool = True
     # Stage 1 step 4: flow-compensated mean of the soft masks within this many frames each
-    # side (decision 0008 approval 2); 0 is off.
-    temporal_radius: int = 0
+    # side (decision 0008 approvals 2 and 6); 0 is off.
+    temporal_radius: int = 2
     track: TrackSettings = field(default_factory=TrackSettings)
 
 

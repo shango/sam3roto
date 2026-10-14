@@ -376,7 +376,7 @@ shot_name.s3r/
   "objects": [
     {"id": "obj_0001", "name": "car_1", "color": "#E8743B", "visible": true,
      "locked": false, "holdouts": ["obj_0003"], "key_frame": 1001,
-     "rekey_frames": [], "spline": {"max_points": 32, "fit_tol": 1.0, "key_tol": 0.5, "smoothing": true}}
+     "rekey_frames": [], "spline": {"max_points": 32, "fit_tol": 1.0, "key_tol": 1.0, "smoothing": true}}
   ],
   "layer_order": ["obj_0003", "obj_0001"],
   "reconstructions": []
@@ -430,7 +430,7 @@ Splines are fitted once on a key frame and then tracked, never refitted per fram
 1. Decode the mask and upscale to plate resolution: bilinear on logits if stored, else nearest followed by a 1 px Gaussian on the boundary band.
 2. Morphological open then close, radius 1 px at plate scale.
 3. Drop components smaller than `area_min` (default 0.02% of frame area); fill holes smaller than `hole_min` (default 0.02%).
-4. Optional flow-compensated majority vote over frames t-1, t, t+1, applied to the 3 px boundary band only. Off by default; on for objects flagged "chatter".
+4. Temporal smoothing: each frame's soft mask becomes the tent-weighted mean of the masks within `temporal_radius` frames each side (default 2; 0 is off), each warped into the frame along the chained flow. Real motion is kept, while SAM's edge flicker (0.2 to 0.3 px per frame even on static objects), which would otherwise put a key on almost every frame, averages out. Fit IoU is still measured against the unsmoothed masks (decision 0008 item 6).
 
 **Stage 2: contour tracks.** Every connected component and every hole above threshold is a contour. Contours are matched frame to frame by IoU after warping with flow (match if IoU > 0.5). A contour that appears starts a new shape; one that disappears ends it. Holes become separate shapes in the same layer, rendered as subtract in hosts.
 
@@ -454,7 +454,7 @@ E = \sum_i w_c\, d_{t+1}(p_i)^2 + w_f \lVert p_i - \hat p_i \rVert^2 + w_s \sum_
 Here d is the signed distance to the mask contour at t+1 (bilinear-sampled distance transform), p-hat is the flow prediction, the spacing term keeps the key frame's spacing, and the last term penalizes acceleration. Solved with `scipy.optimize.least_squares` (trust region), warm-started from the prediction.
 
 4. Normal-only snap: after the solve, the displacement of each point from its prediction is projected onto the local curve normal; only that component is applied. This step is what prevents points sliding along the outline.
-5. Tangent handles: directions from neighbor points (Catmull-Rom style), lengths solved by 1-D least squares per segment against the contour samples.
+5. Tangent handles: directions from neighbor points (Catmull-Rom style), lengths solved by 1-D least squares per segment against the contour samples. Each segment keeps the previous frame's handles, moved with its points, unless the refit is better by more than `handle_carry_px` (default 0.25 px mean contour distance; 0 refits every frame); a smooth point between a carried and a refit segment keeps the carried tangent (decision 0008 item 6).
 6. Drift guard: if mean contour distance exceeds `refit_px` (default 2.5 px) for 3 frames in a row, or IoU of spline vs mask falls below 0.92, mark the frame "needs key". The artist can add a re-key frame; v1 never auto-rekeys silently.
 
 | Weight | Default | Purpose |
@@ -469,7 +469,7 @@ Here d is the signed distance to the mask contour at t+1 (bilinear-sampled dista
 **Stage 6: smoothing and key reduction**
 
 1. Savitzky-Golay filter on each point's x and y trajectory (window 5, order 2), skipped on re-key frames and shape births.
-2. Key reduction: Ramer-Douglas-Peucker over time on the whole shape (all points and handles as one vector), error = max point distance in pixels, tolerance `key_tol` (default 0.5 px), measured against linear interpolation between kept keys. First and last frames are always kept. The same RDP-on-keyframes approach is used by [rotobot-nuke](https://pypi.org/project/rotobot-nuke/) (MIT); port, don't depend.
+2. Key reduction: Ramer-Douglas-Peucker over time on the whole shape (all points and handles as one vector), error = max point distance in pixels, tolerance `key_tol` (default 1.0 px; decision 0008 approval 8), measured against linear interpolation between kept keys. First and last frames are always kept. The same RDP-on-keyframes approach is used by [rotobot-nuke](https://pypi.org/project/rotobot-nuke/) (MIT); port, don't depend.
 
 **Stability metrics (computed per shape, reported per object)**
 

@@ -128,17 +128,17 @@ def test_smoothing_and_handle_carry_cut_keys_and_keep_the_fit() -> None:
 
 def test_handle_carry_keeps_smooth_anchors_g1() -> None:
     shape = _solve("translate", 2, 0.25)
-    for k in shape.keys.values():
+
+    def cosines(k: np.ndarray) -> np.ndarray:
         v_in, v_out = k[:, 2:4] - k[:, :2], k[:, 4:6] - k[:, :2]
-        cos = -np.einsum("ij,ij->i", v_in, v_out) / (
+        return -np.einsum("ij,ij->i", v_in, v_out) / (
             np.linalg.norm(v_in, axis=1) * np.linalg.norm(v_out, axis=1) + 1e-12
         )
-        # Every anchor that started smooth keeps collinear handles (corners may be anything).
-        key = shape.keys[15]
-        ki, ko = key[:, 2:4] - key[:, :2], key[:, 4:6] - key[:, :2]
-        smooth = (
-            -np.einsum("ij,ij->i", ki, ko)
-            / (np.linalg.norm(ki, axis=1) * np.linalg.norm(ko, axis=1) + 1e-12)
-            > 0.995
-        )
-        assert (cos[smooth] > 0.99).all()
+
+    # Smooth anchors are taken from the first frame, which key reduction always keeps (the
+    # topology key frame itself may be reduced away, PRD 9 stage 6). Every anchor smooth there
+    # keeps collinear handles on every kept key (corners may be anything).
+    smooth = cosines(shape.keys[min(shape.keys)]) > 0.995
+    assert smooth.sum() >= 4
+    for k in shape.keys.values():
+        assert (cosines(k)[smooth] > 0.99).all()

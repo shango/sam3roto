@@ -41,8 +41,8 @@ class TrackSettings:
     # Handle carry: each segment keeps the previous frame's handles (moved with its anchors)
     # unless refitting them to this frame's contour fits better by more than this mean
     # distance in px. Handles then stop following SAM's sub-pixel edge noise, which otherwise
-    # keeps a key on every frame. 0 refits every frame.
-    handle_carry_px: float = 0.0
+    # keeps a key on every frame. 0 refits every frame. Decision 0008 approval 7.
+    handle_carry_px: float = 0.25
     refit_px: float = 2.5  # drift guard: mean contour distance
     refit_frames: int = 3
     min_iou: float = 0.92
