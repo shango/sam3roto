@@ -1,4 +1,5 @@
-"""PRD 7 chunking, decision 0006 item 2: window restarts seed SAM 3.1 with interior clicks."""
+"""PRD 7 chunking, decision 0006 item 2: window restarts seed SAM 3.1 with interior clicks;
+decision 0010 item 1: neighbouring objects give negative clicks."""
 
 import itertools
 
@@ -9,6 +10,7 @@ from sam3roto.engine.seeding import (
     MAIN_CLICKS,
     correction_click,
     match_detections,
+    neighbour_clicks,
     seed_points,
 )
 
@@ -102,3 +104,57 @@ def test_match_detections_best_pairs_once() -> None:
     # A detection serves one object; a carried object with no overlap gets none.
     assert match_detections({"x": a, "y": a.copy()}, {1: a}) in ({"x": 1}, {"y": 1})
     assert match_detections({"x": a}, {1: b}) == {}
+
+
+def _block_on_island() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """A block resting on an island (they touch), and a far-away object."""
+    block = np.zeros((200, 300), bool)
+    block[60:100, 120:180] = True
+    island = np.zeros_like(block)
+    island[100:180, 40:260] = True
+    far = np.zeros_like(block)
+    far[10:40, 10:40] = True
+    return block, island, far
+
+
+def test_neighbour_clicks_one_inside_each_touching_neighbour() -> None:
+    """Decision 0010 item 1: one negative click at the most interior point of each
+    neighbour within the margin; neighbours further away give none."""
+    block, island, far = _block_on_island()
+    pts = neighbour_clicks(block, [island, far], margin_px=10)
+    assert len(pts) == 1 and _inside(island, pts)
+    _, y = pts[0]
+    assert abs(y - 140) <= 2  # the island's most interior row
+    # A larger margin reaches the far object too; the order follows `neighbours`.
+    pts = neighbour_clicks(block, [island, far], margin_px=200)
+    assert len(pts) == 2 and _inside(island, pts[:1]) and _inside(far, pts[1:])
+
+
+def test_neighbour_clicks_skip_overlap_and_slivers() -> None:
+    """Only the neighbour's own pixels count: a mask that overlaps the object is clicked
+    outside it, and a neighbour with no usable interior outside the object gives none."""
+    block, island, _ = _block_on_island()
+    overlapping = np.zeros_like(block)
+    overlapping[60:100, 150:240] = True  # shares 150:180 with the block
+    pts = neighbour_clicks(block, [overlapping], margin_px=5)
+    assert len(pts) == 1 and pts[0][0] >= 180 and _inside(overlapping, pts)
+    inside = block.copy()  # entirely covered by the object
+    sliver = np.zeros_like(block)
+    sliver[100, 120:180] = True  # 1 px line touching the block
+    assert neighbour_clicks(block, [inside, sliver], margin_px=5) == []
+    assert neighbour_clicks(np.zeros_like(block), [island], margin_px=5) == []
+
+
+def test_correction_inside_a_neighbour_is_negative() -> None:
+    """Decision 0010 item 1: a correction that lands inside a neighbour's mask is negative,
+    even where the stored masks overlap and SAM's answer lacks it."""
+    target = np.zeros((100, 200), bool)
+    target[20:80, 20:120] = True
+    got = target.copy()
+    got[20:80, 60:120] = False  # SAM lost the right half
+    (x, y), label = correction_click(target, got)  # type: ignore[misc]
+    assert label == 1 and 60 <= x < 120
+    neighbour = np.zeros_like(target)
+    neighbour[20:80, 60:180] = True  # the right half is also the neighbour's
+    (x, y), label = correction_click(target, got, avoid=neighbour)  # type: ignore[misc]
+    assert label == 0 and neighbour[int(y), int(x)]

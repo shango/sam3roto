@@ -12,6 +12,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +58,23 @@ NOT_YET = {
 
 class Cancelled(Exception):
     pass
+
+
+@dataclass
+class _Leg:
+    """One direction of a propagation job: its objects, where each stops (FR-SEG-06), and
+    how far it got. `seed` is where its next window starts; `front` the furthest frame
+    already counted in progress."""
+
+    step: int
+    end: int
+    live: list[str]
+    stop: dict[str, int]
+    anchors: dict[str, list[int]]
+    seed: int
+    front: int
+    retried: bool = False
+    done: bool = False
 
 
 class Engine:
@@ -427,9 +445,16 @@ class Engine:
         status, err = "ok", None
         progress = {"done": 0, "total": sum(abs(e - s) for s, e in legs), "t0": time.monotonic()}
         try:
-            for s, e in legs:
-                if s != e and objs:
-                    self._run_leg(job, s, e, objs, anchors, concepts, progress)
+            runs = [self._leg(s, e, objs, anchors, progress) for s, e in legs if s != e and objs]
+            runs = [r for r in runs if r is not None]
+            # Decision 0010 item 2: a leg that starts inside the open session (the one the
+            # prompts were made in) runs its first window there before any leg moves the
+            # session on, so SAM continues from its own memory in both directions instead
+            # of restarting from the stored masks.
+            for r in runs:
+                self._run_leg(job, r, concepts, progress, first_in_session=True)
+            for r in runs:
+                self._run_leg(job, r, concepts, progress)
         except Cancelled:
             status = "cancelled"
         except RpcError as ex:
@@ -443,16 +468,15 @@ class Engine:
             self.job = None
         self.notify("job_done", job=job, status=status, error=err)
 
-    def _run_leg(
+    def _leg(
         self,
-        job: str,
         start: int,
         end: int,
         objs: list[str],
         anchors: dict[str, list[int]],
-        concepts: dict[str, str | None],
         progress: dict[str, float],
-    ) -> None:
+    ) -> "_Leg | None":
+        """One direction of a propagation, or None if no object moves in it."""
         step = 1 if end > start else -1
         # FR-SEG-06: each object stops before its next anchor in this direction.
         stop: dict[str, int] = {}
@@ -461,18 +485,48 @@ class Engine:
             stop[o] = (min(ahead, key=lambda a: abs(a - start)) - step) if ahead else end
         live = [o for o in objs if (stop[o] - start) * step > 0]
         leg_end = max((stop[o] for o in live), key=lambda f: (f - start) * step, default=start)
-        # Progress counts each frame once per pass, overlaps once: `front` is the furthest
-        # frame already counted in this leg.
+        # Progress counts each frame once per pass, overlaps once.
         progress["total"] -= abs(end - leg_end)
-        progress["front"] = start
         if not live:
-            return
-        seed = start
-        retried = False
-        while True:
+            return None
+        return _Leg(step, leg_end, live, stop, anchors, seed=start, front=start)
+
+    def _session_window(self, leg: "_Leg") -> tuple[int, int] | None:
+        """`leg`'s next window if it starts inside the open session, clipped to it; None
+        when there is no such window longer than the overlap."""
+        s = self.session
+        if s is None or not s[0] <= leg.seed <= s[1]:
+            return None
+        edge = s[1] if leg.step == 1 else s[0]
+        if (leg.end - edge) * leg.step <= 0:
+            return leg.seed, leg.end
+        if abs(edge - leg.seed) + 1 <= self.overlap:
+            return None
+        return leg.seed, edge
+
+    def _run_leg(
+        self,
+        job: str,
+        leg: "_Leg",
+        concepts: dict[str, str | None],
+        progress: dict[str, float],
+        first_in_session: bool = False,
+    ) -> None:
+        """Run `leg` from its seed to its end, or with `first_in_session` only its next
+        window inside the open session (decision 0010 item 2)."""
+        while not leg.done:
+            if first_in_session:
+                w = self._session_window(leg)
+                windows = [] if w is None else [w]
+            else:
+                windows = plan_windows(leg.seed, leg.end, self.chunk_len, self.overlap)
             try:
-                for ws, we in plan_windows(seed, leg_end, self.chunk_len, self.overlap):
-                    seed = self._run_window(job, ws, we, live, stop, anchors, concepts, progress)
+                for ws, we in windows:
+                    leg.seed = self._run_window(job, ws, we, leg, concepts, progress)
+                    if we == leg.end:
+                        leg.done = True
+                    elif first_in_session:
+                        leg.seed = we - leg.step * (self.overlap - 1)  # the next window's seed
                 return
             except AdapterOOM:
                 self.adapter.close()
@@ -480,42 +534,62 @@ class Engine:
                 self.seeded.clear()
                 # PRF-R14: halve once ("halve then split" splits objects into more
                 # groups with M3; until then it halves too), or fail at once.
-                if retried or self.oom_policy == "fail_fast" or self.chunk_len // 2 <= self.overlap:
+                if (
+                    leg.retried
+                    or self.oom_policy == "fail_fast"
+                    or self.chunk_len // 2 <= self.overlap
+                ):
                     raise RpcError("E_OOM", "out of GPU memory after retry") from None
-                retried = True
+                leg.retried = True
                 self.chunk_len //= 2
                 self.notify("log", level="warning", message=f"OOM, chunk_len -> {self.chunk_len}")
+                if first_in_session:
+                    return  # the session is gone; the leg goes on in the second round
+
+    def _masks_at(self, frame: int) -> dict[str, Any]:
+        """Every project object's current mask on `frame` (decision 0010 item 1)."""
+        proj, store, _ = self._need_session()
+        out = {}
+        for o in proj.objects:
+            rec = store.get(o.id, frame)
+            if rec is not None:
+                out[o.id] = rec.mask
+        return out
 
     def _run_window(
         self,
         job: str,
         ws: int,
         we: int,
-        live: list[str],
-        stop: dict[str, int],
-        anchors: dict[str, list[int]],
+        leg: "_Leg",
         concepts: dict[str, str | None],
         progress: dict[str, float],
     ) -> int:
         """Propagate one window, one adapter pass per object group (decision 0007).
-        Returns the last frame every pass finished (the retry seed)."""
+        Returns the last frame every pass finished (the retry seed). Objects the open
+        session does not know restart from their stored masks, with every other object's
+        mask on that frame as neighbours (decision 0010 item 1)."""
         _, store, _ = self._need_session()
-        step = 1 if we >= ws else -1
+        step, stop = leg.step, leg.stop
         self._ensure_session(min(ws, we), max(ws, we))
         objs = []
-        for o in live:
+        at_ws: dict[str, Any] | None = None
+        for o in leg.live:
             if (stop[o] - ws) * step <= 0:
                 continue  # already finished in an earlier window
             if o not in self.seeded:
                 rec = store.get(o, ws)
                 if rec is None:
                     continue
-                self.adapter.add_mask(self._idx(ws), o, rec.mask, concepts[o])
+                if at_ws is None:
+                    at_ws = self._masks_at(ws)
+                neighbours = [m for other, m in at_ws.items() if other != o]
+                self.adapter.add_mask(self._idx(ws), o, rec.mask, concepts[o], neighbours)
                 self.seeded.add(o)
             objs.append(o)
         if not objs:
             return ws
-        done, front = we, int(progress["front"])
+        done, front = we, leg.front
         reached = front
         for k, group in enumerate(self.adapter.passes(objs)):
             # A pass ends at its furthest object stop inside the window; ending the pass
@@ -524,10 +598,10 @@ class Engine:
             end = end if (end - ws) * step > 0 else ws
             if k:
                 progress["total"] += max(0, (end - front) * step)
-            last = self._run_pass(job, ws, end, group, stop, anchors, progress, front)
+            last = self._run_pass(job, ws, end, group, stop, leg.anchors, progress, front)
             done = min(done, last) if step == 1 else max(done, last)
             reached = max(reached, last) if step == 1 else min(reached, last)
-        progress["front"] = reached
+        leg.front = reached
         return done
 
     def _run_pass(

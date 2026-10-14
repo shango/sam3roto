@@ -1,7 +1,8 @@
 """B4, decision 0008: spline gates on real SAM 3.1 masks (PRD 14, M5 exit).
 
 Slow (about 2 minutes per object) and only where `plates/` holds the projects, which are
-never in git: ELOT0191 (`ELOT0191_b3mix.s3r`) and ELOT0138 (`ELOT0138.s3r`) from B3 and B4.
+never in git: ELOT0191 (`ELOT0191_b3mix.s3r`, B3) and ELOT0138 (`ELOT0138.s3r`, the decision 0010
+rerun of session 12; the session 9 run is `ELOT0138_s9.s3r`).
 """
 
 import json
@@ -19,10 +20,8 @@ RIGID = [
     ("ELOT0191_b3mix.s3r", "obj_0003", None),  # headrest 3: textureless, moving with the camera
     ("ELOT0138.s3r", "obj_0003", None),  # refrigerator
     ("ELOT0138.s3r", "obj_0004", None),  # microwave, cut by the frame edge
-    # Pressure cooker: from the 1212 window restart SAM's mask leaks into the shelf below (an
-    # engine problem, decision 0008 item 6), so the gate stops at 1211 until decision 0010
-    # (neighbour negatives at click restarts) is built; then it covers the whole shot again.
-    ("ELOT0138.s3r", "obj_0006", 1211),
+    ("ELOT0138.s3r", "obj_0006", None),  # pressure cooker (whole shot again: decision 0010)
+    ("ELOT0138.s3r", "obj_0005", None),  # butcher block on the island (decision 0010)
 ]
 
 
