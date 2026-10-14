@@ -1,6 +1,6 @@
 # SAM 3 Roto
 
-Internal Windows desktop app (PySide6) with two modes. **Roto mode** (AI rotoscoping): input linear sRGB EXR sequence. A model-input color transform feeds SAM 3.1, which segments and tracks objects (click, box, or text concept prompts). Outputs: Cryptomatte EXRs, per-object alpha, and temporally stable editable splines imported into Nuke and Silhouette via a `.rbj` file.
+Internal Windows desktop app (PySide6) with two modes. **Roto mode** (AI rotoscoping): input linear sRGB EXR sequence. A model-input color transform feeds SAM 3.1, which segments and tracks objects (click, box, or text concept prompts). Outputs: Cryptomatte EXRs, per-object alpha, and temporally stable editable splines: a Nuke `.nk` Roto script and a `.rbj` file for the Silhouette importer.
 
 **3D Object mode** (v1.1): image sequence or video in; the same SAM 3.1 engine masks the object; the app picks views; a separate 3D worker runs SAM 3D Objects (one view) or MV-SAM3D (several views), optionally with Depth Anything 3; outputs GLB, OBJ, splat PLY and cameras.
 
@@ -70,7 +70,7 @@ Never fit each frame independently.
 - Cryptomatte: layer `CryptoObject`, channels `CryptoObject00..02.RGBA` (6 rank pairs), FLOAT only, ZIP. IDs = MurmurHash3_x86_32 seed 0 of the UTF-8 name, exponent-fix conversion; metadata `cryptomatte/<7-hex key>/{name,hash=MurmurHash3_32,conversion=uint32_to_float32,manifest}`. Port from Psyop Cryptomatte (BSD-3). Overlaps resolve front to back by layer order.
 - Per-object alpha: EXR HALF, channel `A`, plate data/display windows preserved.
 - `.rbj` v1 JSON (schema in `schemas/rbj_v1.schema.json`): points `[x, y, in_x, in_y, out_x, out_y]`, absolute handles, plate px, y down.
-- Nuke importer `hosts/nuke/sam3roto_nuke`: builds a Roto node via `nuke.rotopaint`, y flip by plate height, vertex-relative tangents. Reference: rotobot-nuke (MIT). Testable with `nuke -t`.
+- Nuke `.nk` writer `sam3roto.export.nuke` (decision 0011): one Roto node per object plus Clamp, Merge (max) of all; Bezier shapes, linear keys, holes as `minus`, y flip by plate height (`.rbj` measures from the plate corner), vertex-relative tangents. Nothing installed in Nuke. Testable with `nuke -t`.
 - Silhouette importer `hosts/silhouette/sam3roto_sfx`: `fx` Action. Reference: Tokgan `tokgan_silhouette_import` (MIT). Round-trip tests through the Silhouette 2026 MCP server (offline mode). `.fxs` direct writer is v2.
 
 ## Packaging: Inno Setup (PRD section 13)
@@ -78,7 +78,7 @@ Never fit each frame independently.
 - `tools/build_installer.ps1`: pinned python-build-standalone 3.12 -> install locked deps into its site-packages (`uv pip install --python ... -r requirements.lock`) -> app + sam3 wheels -> prune, precompile -> smoke test -> `ISCC.exe installer\sam3roto.iss`.
 - Nothing is pip-installed on artist machines. No PyInstaller.
 - `sam3roto.iss`: fixed `AppId` GUID, `{autopf}\SAM3Roto`, admin with per-user override dialog, x64compatible, lzma2/ultra64 solid, `CloseApplications=yes`, `SignTool` if a cert exists, DiskSpanning if the payload is too large.
-- Optional tasks: Nuke integration (guarded `# >>> sam3roto` / `# <<< sam3roto` block in `.nuke\menu.py`, removed on uninstall), Silhouette action copy.
+- Optional task: Silhouette action copy (Nuke needs nothing installed: the app writes `.nk`, decision 0011).
 - Weights ship in a separate internal-only Inno package `SAM3Roto-Weights-sam3.1.exe`.
 
 ## Tests (PRD section 14)
@@ -91,7 +91,7 @@ Markers: none (CI, CPU), `gpu`, `nuke`, `silhouette`, `slow`. `tools/make_synthe
 docs/ (PRD.md, PRD_3D.md, PERFORMANCE.md, sam3_api_notes.md, sam3d_api_notes.md, pilot.md, decisions/)  schemas/
 src/sam3roto/{core,store,io,rpc,engine,splines,export,ui,perf,recon,engine3d}/
 third_party/patches/ (vendored MV-SAM3D patches, PRD_3D 7)
-hosts/{nuke/sam3roto_nuke,silhouette/sam3roto_sfx}/
+hosts/silhouette/sam3roto_sfx/
 tools/ (make_synthetic.py, build_installer.ps1, build_runtime3d.ps1, decode_crypto.py)
 installer/ (sam3roto.iss, weights.iss, assets/)
 tests/ (unit, golden, gpu, hosts, thresholds.toml)

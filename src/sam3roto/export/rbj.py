@@ -161,10 +161,15 @@ def write(
 ) -> dict[str, Any]:
     """Build, validate and atomically write the project's `.rbj`; returns the document."""
     doc = build(folder, first, last)
+    save(doc, path)
+    return doc
+
+
+def save(doc: dict[str, Any], path: Path) -> None:
+    """Validate a document and write it atomically."""
     validate(doc)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(path, dumps(doc))
-    return doc
 
 
 def dumps(doc: dict[str, Any]) -> str:

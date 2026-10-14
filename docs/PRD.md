@@ -45,7 +45,7 @@ v1 is a single-shot, single-user, local-GPU tool. It is built so that v2 feature
 - SAM 3.1 video segmentation: click, box, and text concept prompts; forward, backward, and bidirectional propagation; corrections on any frame.
 - Object layers: rename, color, visibility, lock, merge, split, delete, holdouts.
 - Mask cleanup, then stable spline generation (track-then-fit).
-- Exports: Cryptomatte EXR, per-object alpha EXR, `.rbj` spline file, Nuke importer, Silhouette importer.
+- Exports: Cryptomatte EXR, per-object alpha EXR, `.rbj` spline file, Nuke `.nk` Roto script, Silhouette importer.
 - Inno Setup installer, offline after install.
 - Performance controls with presets, VRAM budget check and benchmark, for both modes (`docs/PERFORMANCE.md`).
 - 3D Object mode (`docs/PRD_3D.md`), built in Phase C after its Windows spike.
@@ -84,7 +84,7 @@ The stack follows the official SAM 3 requirements: Python 3.12+, PyTorch 2.7+, a
 | Optional speedups | flash-attn and cc\_torch skipped on Windows in v1 | Listed as optional in the README; revisit after M0 |
 | Network | None at runtime | Installer and weights setup work offline |
 | License | SAM License | Commercial use allowed; ship license text and attribution |
-| Hosts | Nuke 15+ (Roto via `nuke.rotopaint`), Silhouette 2025+ (`fx` Python) | Exact versions confirmed in open decisions |
+| Hosts | Nuke 15+ (Roto nodes in a `.nk` script written by the app), Silhouette 2025+ (`fx` Python) | Exact versions confirmed in open decisions |
 
 **Assumptions to confirm in M0**
 
@@ -126,13 +126,12 @@ The engine starts as a child process when a project opens and is restarted autom
 | `sam3roto.engine` | Process entry, RPC server, SAM 3.1 wrapper, chunking | core, store, io, torch, sam3 |
 | `sam3roto.rpc` | Message schemas (pydantic), client and server transport | core |
 | `sam3roto.splines` | Cleanup, key fit, flow, track-then-fit solver, smoothing, key reduction, metrics | core, store, io, opencv, scipy |
-| `sam3roto.export` | Cryptomatte, alpha, `.rbj` writer | core, store, io, splines |
+| `sam3roto.export` | Cryptomatte, alpha, `.rbj` and Nuke `.nk` writers | core, store, io, splines |
 | `sam3roto.ui` | PySide6 app | everything except engine and torch |
 | `sam3roto.perf` | Performance schema, presets, VRAM estimator, settings storage (PERFORMANCE 12) | core |
 | `sam3roto.io.media` | Image-sequence and movie ingest for 3D mode (PRD_3D 4) | core |
 | `sam3roto.recon` | 3D reconstruction model, view selection, view folders, 3D exports (PRD_3D 4) | core, store, io, splines |
 | `sam3roto.engine3d` | 3D worker process and adapters (PRD_3D 7) | core, rpc, recon, 3D runtime packages |
-| `hosts/nuke/sam3roto_nuke` | Nuke importer (runs inside Nuke) | stdlib + `nuke` |
 | `hosts/silhouette/sam3roto_sfx` | Silhouette importer (runs inside Silhouette) | stdlib + `fx` |
 
 Import rules are enforced by a test (`tests/test_import_rules.py`) so `core`, `store`, `io`, `splines`, `export`, `perf` and `recon` stay usable from MatteTrace and RotoBridge. `engine` and `engine3d` never import each other; `ui` imports neither.
@@ -201,7 +200,7 @@ Every FR has an ID that tests and commits reference (`FR-SEG-03`). "Must" ships 
 | FR-EXP-01 | Cryptomatte EXR sequence | Passes decoder test and Nuke gizmo check (section 10) | Must |
 | FR-EXP-02 | Per-object alpha EXR sequences | Data and display windows match the plate | Must |
 | FR-EXP-03 | `.rbj` spline file per project | Validates against the JSON schema in section 10 | Must |
-| FR-EXP-04 | Nuke importer script and menu | Builds a Roto node from `.rbj` in Nuke 15+ | Must |
+| FR-EXP-04 | Nuke `.nk` Roto script (decision 0011) | Opens or pastes in Nuke 15+: one Roto node per object, a Clamp each, a Merge (max) of all | Must |
 | FR-EXP-05 | Silhouette importer action | Builds shapes from `.rbj` in Silhouette | Must |
 | FR-EXP-06 | Export holdouts and layer order | Reflected in Cryptomatte and host layers | Must |
 | FR-EXP-07 | Export frame range and naming template | `{shot}_{layer}.{frame:04d}.exr` style tokens | Should |
@@ -529,9 +528,13 @@ One JSON file per export holding all objects. Coordinates are plate pixels measu
 
 Each point is `[x, y, in_x, in_y, out_x, out_y]`. Holes have `"mode": "subtract"`. A JSON Schema lives at `schemas/rbj_v1.schema.json` and every written file is validated against it.
 
-### 10.4 Nuke importer
+### 10.4 Nuke `.nk` Roto script
 
-A pure-Python package `sam3roto_nuke` that runs inside Nuke and builds a Roto node through `nuke.rotopaint`: one layer per object (named, colored), one shape per `.rbj` shape, a key per kept frame, feather 0. It flips y using the plate height and converts absolute handles to the vertex-relative tangents Nuke expects. [rotobot-nuke](https://pypi.org/project/rotobot-nuke/) (MIT) does exactly this for its own JSON, including the y flip and relative tangents, and is the reference implementation. Installed via a `menu.py` line; also callable headless with `nuke -t` for tests.
+The app writes `{shot}.nk` next to the `.rbj` (decision 0011, project owner 2026-10-14): a Nuke script the artist opens, imports (File > Import Script) or pastes, with nothing installed in Nuke. It is generated from the validated `.rbj` document in the Roto serialisation format of the [NDK guide](https://learn.foundry.com/nuke/developers/16.0/ndkdevguide/advanced/rotoformat.html).
+
+- **One Roto node per object**, named after the object, tile colour and shape overlay colour from the object colour, output alpha, format set to the plate. Nuke's roto has no boolean subtract: the `minus` blend cuts everything drawn below it in the same node and gives negative alpha where a hole passes its outline, so each object gets its own node and a **Clamp** (alpha, 0 to 1) after it. A **Merge (max)** of all Clamps gives the combined matte.
+- **Shapes:** one Bezier shape per `.rbj` shape, feather 0, a key on every kept frame with **linear** interpolation (key reduction assumes linear in-betweens; Nuke defaults to cubic). Holes use the `minus` blend mode. Shapes are stacked largest at the bottom, so a hole draws above its outline and an island inside a hole above the hole. A shape that does not span the export range gets a frame-range lifetime.
+- **Coordinates:** the `.rbj` measures from the plate corner, so Nuke points are `(x, height - y)`; handles become tangents relative to their point (in handle to left tangent, out handle to right tangent).
 
 ### 10.5 Silhouette importer
 
@@ -651,7 +654,6 @@ The app ships as an Inno Setup 6 installer that lays down a fully pre-built Pyth
 **Components and tasks**
 
 - Core app (required): runtime, app, launcher shortcuts (Start menu; desktop optional). The shortcut runs `{app}\python\pythonw.exe -m sam3roto` with the app icon.
-- Nuke integration (optional task): copies `sam3roto_nuke` to `{app}\hosts\nuke` and, if ticked, appends a guarded block to the user's `.nuke\menu.py` between `# >>> sam3roto` and `# <<< sam3roto` markers. Uninstall removes only that block.
 - Silhouette integration (optional task): copies the action to a scripts folder chosen on an installer page (default the studio's shared path).
 - 3D Object mode (optional component, v1.1): the separate 3D runtime `{app}\runtime3d\` (PRD_3D 12). Its weights ship in `SAM3Roto-Weights-sam3d.exe`.
 - Post-install: launches the preflight check if the user ticks "Run SAM 3 Roto".
@@ -698,7 +700,7 @@ Thresholds live in `tests/thresholds.toml`, set in M0 from these tests and then 
 
 **Host round-trip tests**
 
-- Nuke (`nuke -t`): import a synthetic `.rbj`, render the Roto node alpha, compare with the source spline raster (IoU at least 0.99, y-flip check on an asymmetric shape).
+- Nuke (`nuke -t`): load the `.nk` written for a synthetic export, render each object's Clamp, compare with the source spline raster (IoU at least 0.99, y-flip check on an asymmetric shape, a hole, linear in-betweens, lifetime).
 - Silhouette (MCP offline): same comparison through Silhouette's renderer.
 
 **GPU tests**
@@ -721,7 +723,7 @@ Realistic total: 50 to 75 focused working days for one developer with Claude Cod
 | M3 Partition and layers | Concept prompts, multi-object flows, merge, split, holdouts, layer order, anchors | A crowd or traffic shot partitioned into stable layers; NFR-06 verified | 4 to 6 |
 | M4 Cryptomatte and alpha | Cryptomatte writer, alpha writer, export dialog, export manifest | Decoder test passes; all layers pickable in Nuke's gizmo | 3 to 5 |
 | M5 Stable splines | Cleanup, contour tracks, key fit, flow, solver, re-key, smoothing, key reduction, metrics, stability report UI | All stability tests pass on synthetic shots; acceptable on 2 real shots | 12 to 18 |
-| M6 Host importers | `.rbj` writer + schema, Nuke importer, Silhouette importer, round-trip tests | Round-trip IoU at least 0.99 in both hosts; artist edits imported roto without cleanup | 6 to 9 |
+| M6 Host importers | `.rbj` writer + schema, Nuke `.nk` writer, Silhouette importer, round-trip tests | Round-trip IoU at least 0.99 in both hosts; artist edits imported roto without cleanup | 6 to 9 |
 | M7 Installer | Build script, `sam3roto.iss`, weights package, host-integration tasks, uninstall | Clean install, upgrade, and uninstall on a fresh workstation by a non-developer | 3 to 5 |
 | M8 Pilot and hardening | Three pilot shots, fixes, docs, v1.0 tag | Pilot notes closed or moved to v2 | 4 to 6 |
 | M9 Performance controls (v1.1) | `sam3roto.perf` schema, presets, settings storage, snapshot, estimator, Performance tab and HUD, `engine.capabilities` / `configure` / `release_gpu`, GPU arbiter, benchmark, RTX 5090 profile | All `FR-PRF-*` tests pass; estimator within 10 percent of measured peaks on the 5090 | 5 to 8 |
@@ -786,7 +788,6 @@ sam3roto/
     core/ store/ io/ rpc/ engine/ splines/ export/ ui/ perf/ recon/ engine3d/
   third_party/patches/   vendored patches for MV-SAM3D / sam3d_objects (PRD_3D 7)
   hosts/
-    nuke/sam3roto_nuke/
     silhouette/sam3roto_sfx/
   tools/                 make_synthetic.py, build_installer.ps1, build_runtime3d.ps1, decode_crypto.py
   installer/             sam3roto.iss, weights.iss, assets/
