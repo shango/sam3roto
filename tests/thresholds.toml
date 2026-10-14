@@ -24,8 +24,10 @@ iou_min = 0.90                 # PRD 9 gate
 # mean 0.972 to 0.995 and min 0.963 to 0.991, slide p95 against KLT corners 2.6 to 3.3 px (at
 # the reference's own error), every frame measured. Gated by tests/unit/test_spline_real_shots.py
 # (slow) when plates/ holds the projects. Since 2026-10-14 (spline defaults with temporal_radius 2
-# and handle_carry_px 0.25) the pressure cooker is gated on 1001-1211 only: SAM's mask leaks into
-# the shelf from the 1212 window restart (engine problem, decision 0010); see CHANGELOG.
+# and handle_carry_px 0.25) the pressure cooker was gated on 1001-1211 only (SAM's mask changed at
+# the 1212 window restart). Since the decision 0010 rerun (session 12, ELOT0138 masks from run A)
+# it is gated on the whole shot again, and the butcher block joins: cooker fit IoU mean 0.990, min
+# 0.983, slide p95 1.2 px; block 0.993, 0.970, 2.0 px; no needs-key frames. Thresholds unchanged.
 rigid_needs_key = 0
 rigid_iou_mean = 0.96
 rigid_iou_min = 0.95

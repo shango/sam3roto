@@ -1,6 +1,6 @@
 # 0010: Click-object restarts use neighbouring objects as negative clicks
 
-Date: 2026-10-14. Status: **accepted** (project owner, 2026-10-14, session 11); items 1 and 2 **built** and item 3 **measured** in session 12 on branch `m3-click-restarts` (not merged: the owner decides on the item 3 results). Extends decision 0007 item 3 (click group restarts). Evidence: decision 0008 item 9 (ELOT0138) and item 6 (pressure cooker), raw results in `plates/b4/` (not in git).
+Date: 2026-10-14. Status: **accepted** (project owner, 2026-10-14, session 11); items 1 and 2 **built** and item 3 **measured** in session 12; the owner accepted the results on 2026-10-14 (merge, run A becomes the ELOT0138 reference). Extends decision 0007 item 3 (click group restarts). Evidence: decision 0008 item 9 (ELOT0138) and item 6 (pressure cooker), raw results in `plates/b4/` (not in git).
 
 ## Problem
 
@@ -52,7 +52,7 @@ The other objects against the current run (decision criterion: IoU 0.995 or more
 
 ELOT0191 b3mix (M against B3): person mean 0.998, worst 0.9955 (unchanged); the three text headrests mean 0.993 to 0.996, worst 0.954 late in the shot.
 
-**Reading.** The criterion "other objects unchanged at 0.995" is not met to the letter, for two reasons that are not regressions: item 2 moves the window restarts (1211 and 1031 become 1161 and 1080), so every object is re-seeded on different frames, and the fridge's restarts now carry neighbour negatives. Their frame-to-frame stability is the same as before (lowest values within 0.001 to 0.005 of the baseline), and the overlays of the most changed frames (man 1175, fridge 1224) are equal or slightly cleaner. The two objects 0010 was written for are fixed: the block on every frame, the cooker's late change gone. The island's remaining jump comes from its prompt. Recommendation: make A the behaviour (merge), keep `NEIGHBOUR_MARGIN` at 2%, and rerun the real-shot spline gates on run A's masks as the new ELOT0138 reference. Needs the owner's decision.
+**Reading.** The criterion "other objects unchanged at 0.995" is not met to the letter, for two reasons that are not regressions: item 2 moves the window restarts (1211 and 1031 become 1161 and 1080), so every object is re-seeded on different frames, and the fridge's restarts now carry neighbour negatives. Their frame-to-frame stability is the same as before (lowest values within 0.001 to 0.005 of the baseline), and the overlays of the most changed frames (man 1175, fridge 1224) are equal or slightly cleaner. The two objects 0010 was written for are fixed: the block on every frame, the cooker's late change gone. The island's remaining jump comes from its prompt. Recommendation: make A the behaviour (merge), keep `NEIGHBOUR_MARGIN` at 2%, and rerun the real-shot spline gates on run A's masks as the new ELOT0138 reference. **Accepted by the owner (2026-10-14)** and done: `plates/ELOT0138.s3r` is now run A (session 9's run kept as `plates/ELOT0138_s9.s3r`); all five real-shot gates pass, with the pressure cooker on the whole shot again (fit IoU mean 0.990, min 0.983, slide p95 1.2 px) and the butcher block as a new gate (0.993, 0.970, 2.0 px), thresholds unchanged.
 
 ## Artist-facing impact
 
