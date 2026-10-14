@@ -1,6 +1,6 @@
 # Handoff: SAM 3 Roto build
 
-Last updated: 2026-10-14, session 11 (in progress). **`main`** holds everything through B4, A13 and A14 (merged and pushed in session 10; projects save as schema 2, schema 1 migrates on open). **`m5-temporal-smoothing`** (pushed, not merged yet): the key density work (0008 approval 2) and decision 0009.
+Last updated: 2026-10-14, session 11 (in progress). **`main`** holds everything through B4, A13 and A14 plus `m5-temporal-smoothing` (key density defaults, decisions 0009 and 0010; merged and pushed in session 11 after CPU 528 passed + 2 xfail, GPU 16 passed and the 4 real-shot gates on `c1feb58`). Projects save as schema 2, schema 1 migrates on open. **Next: A10 on `m6-host-importers`.**
 
 **Commit and push at every green checkpoint** (owner, session 11): this box is powered off by its host without warning (session 10's successor was cut at 08:40 by User32 1074 while waiting on the owner's answers; nothing was lost). Keep this file current before each commit.
 
@@ -10,7 +10,7 @@ Last updated: 2026-10-14, session 11 (in progress). **`main`** holds everything 
 3. Engine fix for click-object restarts (other objects' masks as negative clicks at restarts; CLI propagation in the prompting process) **approved, build after A10**: decision 0010.
 4. Decision 0009's nine questions deferred to B3a (ask again before B3a starts).
 
-**Session 11 plan:** (a) defaults, PRD 9, gate change, docs on `m5-temporal-smoothing`; CPU suite and `-m slow tests/unit/test_spline_real_shots.py`; commit, push, merge to `main`, push. (b) A10 (`.rbj` writer, schema, importers) on a new branch from `main`. (c) Then decision 0010 on the GPU box. Branch state: see "Where things are".
+**Session 11 plan:** (a) done: defaults, PRD 9, gate change, docs; merged to `main`. (b) A10 (`.rbj` writer, schema, importers) on a new branch from `main`. (c) Then decision 0010 on the GPU box. Branch state: see "Where things are".
 
 Read in this order: this file, `docs/BUILD_PLAN.md` (status table and handoff log), `docs/decisions/0007-sam31-object-groups-and-box-prompts.md`, `docs/sam3_api_notes.md` ("How the adapter drives SAM 3.1"), `docs/decisions/0002-spline-flow-prediction.md` (B4 revisits it), then PRD 9 and 14.
 
