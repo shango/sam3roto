@@ -91,8 +91,8 @@ extend-exclude = ["*.md"]
 select = ["E", "F", "W", "I", "B", "UP", "RUF"]
 
 [tool.pyright]
-include = ["src", "tests", "tools"]
+include = ["src", "tests", "tools", "hosts"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
 reportMissingModuleSource = false
-extraPaths = ["tools"]
+extraPaths = ["tools", "hosts/silhouette"]

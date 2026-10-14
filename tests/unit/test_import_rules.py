@@ -1,6 +1,7 @@
 """PRD section 4: module import rules."""
 
 import ast
+import sys
 from pathlib import Path
 
 import pytest
@@ -50,3 +51,23 @@ def test_import_rules(pkg: str) -> None:
             elif top in UI_ONLY and pkg != "ui":
                 violations.append(f"{py.name}: {name}")
     assert not violations, f"{pkg} breaks PRD 4 import rules: {violations}"
+
+
+HOSTS = SRC.parents[1] / "hosts"
+HOST_MODULES = {"fx", "PySide2", "PySide6"}  # Silhouette's own; Qt only for a file dialog
+
+
+def test_host_code_needs_only_the_host() -> None:
+    """PRD 4 and 10.5: code under `hosts/` runs in the host's embedded Python, so it imports
+    only the standard library and the host's modules (never `sam3roto` or numpy) and parses as
+    Python 3.7."""
+    files = sorted(HOSTS.rglob("*.py"))
+    assert files
+    violations = []
+    for py in files:
+        ast.parse(py.read_text(encoding="utf-8"), feature_version=(3, 7))
+        for name in _imports(py):
+            top = name.split(".")[0]
+            if top not in sys.stdlib_module_names and top not in HOST_MODULES:
+                violations.append(f"{py.relative_to(HOSTS)}: {name}")
+    assert not violations, f"host code imports outside the host: {violations}"
