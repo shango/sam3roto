@@ -142,3 +142,60 @@ def test_handle_carry_keeps_smooth_anchors_g1() -> None:
     assert smooth.sum() >= 4
     for k in shape.keys.values():
         assert (cosines(k)[smooth] > 0.99).all()
+
+
+def _full_reference(masks: list[np.ndarray], flows, radius: int) -> list[np.ndarray]:
+    """The full-frame smoothing every pixel gets (the implementation before decision 0008
+    approval 4's band limit), as the oracle for the band-limited one."""
+    n = len(masks)
+    h, w = masks[0].shape
+    gx, gy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+    wt = 1.0 - np.arange(radius + 1, dtype=np.float32) / (radius + 1)
+    rep = cv2.BORDER_REPLICATE
+    out = []
+    for t in range(n):
+        acc, total = wt[0] * masks[t].astype(np.float32), float(wt[0])
+        for step in (1, -1):
+            px, py = gx.copy(), gy.copy()
+            for d in range(1, radius + 1):
+                a, b = t + step * (d - 1), t + step * d
+                if not 0 <= b < n:
+                    break
+                f = cv2.remap(flows(a, b), px, py, cv2.INTER_LINEAR, borderMode=rep)
+                px += f[..., 0]
+                py += f[..., 1]
+                acc += wt[d] * cv2.remap(masks[b], px, py, cv2.INTER_LINEAR, borderMode=rep)
+                total += float(wt[d])
+        out.append((acc / total).astype(np.float32))
+    return out
+
+
+def _band_case(kind: str) -> tuple[list[np.ndarray], object]:
+    rng = np.random.default_rng(7)
+    if kind == "moving":  # disk moving 3 px a frame with edge flicker
+        masks = [_disk(50.0 + 3 * t, 80.0, rng.normal(0, 0.3, (5, 2))) for t in range(12)]
+
+        def flows(a: int, b: int) -> np.ndarray:
+            f = np.zeros((SIZE, SIZE, 2), np.float32)
+            f[..., 0] = 3.0 * (b - a)
+            return f
+
+        return masks, flows
+    # "jump": SAM switches objects for two frames (decision 0010's block): an abrupt change far
+    # from the edge, with no flow to explain it.
+    masks = [_disk(80.0, 80.0, r=40.0 if t not in (5, 6) else 20.0) for t in range(12)]
+    return masks, _still
+
+
+def test_band_limit_matches_the_full_frame_result() -> None:
+    """Decision 0008 approval 4: the band-limited smoothing gives the same thresholded masks
+    as smoothing every pixel, and the same soft values near every edge."""
+    for kind in ("moving", "jump"):
+        masks, flows = _band_case(kind)
+        ref = _full_reference(masks, flows, 2)
+        got = temporal_smooth(masks, flows, 2)  # type: ignore[arg-type]
+        for t, (g, r) in enumerate(zip(got, ref, strict=True)):
+            np.testing.assert_array_equal(g >= 0.5, r >= 0.5, err_msg=f"{kind} {t}")
+            # Within 2 px of the frame's own edge or of any change the values are exact.
+            near = cv2.dilate(((r > 0.0) & (r < 1.0)).astype(np.uint8), np.ones((5, 5)))
+            np.testing.assert_allclose(g[near > 0], r[near > 0], atol=1e-6, err_msg=kind)

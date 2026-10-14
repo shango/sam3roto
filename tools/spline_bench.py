@@ -17,6 +17,7 @@ from sam3roto.splines.cleanup import cleanup
 from sam3roto.splines.fit import FitSettings, contour_from_mask, fit_shape
 from sam3roto.splines.flow import dense_flow
 from sam3roto.splines.metrics import fit_iou, slide_vs_ground_truth, tangential_slide
+from sam3roto.splines.pipeline import SolvedShape, SplineJobSettings, solve_object
 from sam3roto.splines.track import TrackResult, TrackSettings, track
 
 
@@ -101,6 +102,40 @@ def run(case: Case, settings: TrackSettings | None = None) -> Result:
         (case.frames - 1) / dt,
         tr,
     )
+
+
+UHD_AREA = 3840 * 2160
+
+
+def solve_case(
+    case: Case, radius: float | None = None, settings: SplineJobSettings | None = None
+) -> tuple[float, list[SolvedShape]]:
+    """NFR-05 for the whole spline job (`solve_object`: smoothing, region tracks, fit, track,
+    smoothing, key reduction, metrics) on one shot treated as a crop of a UHD plate, flow
+    precomputed for every neighbouring pair (shared per shot, PRD 8). Returns frames/s and
+    the solved shapes."""
+    spec = ShotSpec(
+        shape=case.shape,
+        motion=case.motion,
+        frames=case.frames,
+        width=case.width,
+        height=case.height,
+        radius=radius if radius is not None else 70 * case.height / 320,
+        sam_noise=case.noise,
+        seed=case.seed,
+    )
+    shot = make_shot(spec)
+    gain = compute_gain(list(shot.plates[:: max(1, case.frames // 24)]))
+    gray = [cv2.cvtColor(to_model_uint8(p, gain, 0.8), cv2.COLOR_RGB2GRAY) for p in shot.plates]
+    src = shot.noisy_masks if case.noise else shot.coverage
+    masks = [cleanup(cv2.GaussianBlur(m.astype(np.float32), (0, 0), 1.0)) for m in src]
+    pairs = {(t, t + s): None for t in range(case.frames) for s in (1, -1)}
+    flow = {(a, b): dense_flow(gray[a], gray[b]) for a, b in pairs if 0 <= b < case.frames}
+    t0 = time.perf_counter()
+    shapes = solve_object(
+        "bench", masks, lambda a, b: flow[a, b], case.key, settings=settings, frame_area=UHD_AREA
+    )
+    return (case.frames - 1) / (time.perf_counter() - t0), shapes
 
 
 def main() -> None:
