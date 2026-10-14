@@ -19,10 +19,13 @@ iou_min = 0.90                 # PRD 9 gate
 [real]
 # Real SAM 3.1 masks, rigid unoccluded objects, key frame 1121, decision 0008 items 4 and 9:
 # ELOT0191 headrest 3 and ELOT0138 refrigerator, microwave and pressure cooker. Measured
-# 2026-10-13: no needs-key frames on any of the four, fit IoU mean 0.972 to 0.995 and min
-# 0.963 to 0.991, slide p95 against KLT corners 2.7 to 3.3 px (at the reference's own error).
-# Gated by tests/unit/test_spline_real_shots.py (slow) when plates/ holds the projects.
+# 2026-10-13 and rechecked 2026-10-14 with whole-object KLT anchors (spline_real.py
+# --anchor-radius 0, as for any rigid object): no needs-key frames on any of the four, fit IoU
+# mean 0.972 to 0.995 and min 0.963 to 0.991, slide p95 against KLT corners 2.6 to 3.3 px (at
+# the reference's own error), every frame measured. Gated by tests/unit/test_spline_real_shots.py
+# (slow) when plates/ holds the projects.
 rigid_needs_key = 0
 rigid_iou_mean = 0.96
 rigid_iou_min = 0.95
 rigid_ref_slide_p95 = 4.0      # px against KLT corners
+rigid_ref_measured = 0.95      # share of frames the reference covers (all four: 1.0)

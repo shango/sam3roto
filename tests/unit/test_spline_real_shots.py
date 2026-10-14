@@ -14,13 +14,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 T = tomllib.loads((ROOT / "tests" / "thresholds.toml").read_text(encoding="utf-8"))["real"]
-HEADREST = (
-    "failed its first gated run on 2026-10-13 (cause not looked at yet; its B4 report passed "
-    "these limits): see docs/HANDOFF.md, next steps"
-)
 RIGID = [
-    # headrest 3: textureless, moving with the camera
-    pytest.param("ELOT0191_b3mix.s3r", "obj_0003", marks=pytest.mark.xfail(reason=HEADREST)),
+    ("ELOT0191_b3mix.s3r", "obj_0003"),  # headrest 3: textureless, moving with the camera
     ("ELOT0138.s3r", "obj_0003"),  # refrigerator
     ("ELOT0138.s3r", "obj_0004"),  # microwave, cut by the frame edge
     ("ELOT0138.s3r", "obj_0006"),  # pressure cooker
@@ -34,11 +29,15 @@ def test_rigid_objects_on_real_shots(project: str, obj: str, tmp_path: Path) -> 
     if not (proj / "masks.sqlite").exists():
         pytest.skip(f"plates/{project} is not on this machine")
     out = tmp_path / obj
+    # Whole-object KLT anchors: a rigid object's corners all move together, and a local radius
+    # leaves textureless objects (headrest 3) with too few corners to measure every frame.
     cmd = [sys.executable, str(ROOT / "tools" / "spline_real.py"), str(proj), obj]
+    cmd += ["--anchor-radius", "0"]
     subprocess.run([*cmd, "--out", str(out)], check=True, cwd=ROOT, capture_output=True)
     shapes = json.loads((out / "report.json").read_text(encoding="utf-8"))["shapes"]
     s = shapes[0]
     assert len(shapes) == 1, [x["id"] for x in shapes]  # no holes or specks on a rigid object
     assert s["needs_key"] <= T["rigid_needs_key"], s
     assert s["iou_mean"] >= T["rigid_iou_mean"] and s["iou_min"] >= T["rigid_iou_min"], s
+    assert s["measured"] >= T["rigid_ref_measured"], s
     assert s["ref_slide_p95"] <= T["rigid_ref_slide_p95"], s

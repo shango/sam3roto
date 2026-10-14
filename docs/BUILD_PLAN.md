@@ -41,7 +41,7 @@ Rule: no code path on Linux may import `torch` or `sam3`. The engine runs on Lin
 | B2 | M0 spike: SAM 3.1 on a real 2K EXR shot; write `docs/sam3_api_notes.md`; record fps and peak VRAM | M0 |
 | B3 | Real `Sam31Adapter` behind `SamAdapter`; GPU tests (`-m gpu`) (done 2026-10-13, decision 0007) | 7, 14 |
 | B3a | LTX-2.5 Alpha Gen spike (decision 0004, proposed): Alpha Gen on an ELOT0191 crop vs SAM 3.1 logits coverage; peak VRAM, time per 121-frame chunk, INT8 vs NVFP4, cached empty-prompt check, edge comparison in Nuke. **Needs an RTX 5090**, not the A4000. Build 0004 items 1 to 5 only if it wins | 2, 10.1, 0004 |
-| B4 | Revisit decision 0002 (spline flow prediction, re-key) on real SAM masks, then freeze `tests/thresholds.toml` from real measurements (ELOT0191 measured 2026-10-13, decision 0008 accepted; re-key fix built; ELOT0138 measured and `tests/thresholds.toml` frozen; follow-ups: temporal logits smoothing, band-limited fields) | 9, 14 |
+| B4 | Revisit decision 0002 (spline flow prediction, re-key) on real SAM masks, then freeze `tests/thresholds.toml` from real measurements (ELOT0191 measured 2026-10-13, decision 0008 accepted; re-key fix built; ELOT0138 measured and `tests/thresholds.toml` frozen; real-shot gate passes on all four rigid objects (2026-10-14); follow-ups: temporal logits smoothing, band-limited fields) | 9, 14 |
 | B5 | UI end-to-end with real engine, named pipes (`AF_PIPE`), preflight | M2, M3 |
 | B5a | Performance wiring (M9): real `engine.capabilities` / `configure` / `release_gpu`, GPU arbiter, Performance tab and HUD, benchmark, `perf/profiles/rtx_5090.toml` from M0 measurements | PERFORMANCE, M9 |
 | B6 | Nuke (`nuke -t`) and Silhouette (MCP) round-trip tests | M6 |
@@ -70,6 +70,8 @@ Per PRD 17.2: one branch per milestone, `m<N>-<topic>`, merged to `main` when it
 Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
+
+- 2026-10-14 (session 10, B4): the ELOT0191 headrest 3 gate failure was the test, not the spline: it measured slide with 120 px local KLT anchors while the limit came from whole-object anchors (textureless object: 64% of frames covered, 4.5 px). All four rigid objects now gate with whole-object anchors and pass (2.6 to 3.3 px, every frame measured); new `rigid_ref_measured` gate; xfail removed. **M5 exit accepted by the owner for rigid objects** ("acceptable on 2 real shots": ELOT0191, ELOT0138); open M5 items before v1.0: temporal logits smoothing (key density), band-limited fields (UHD speed), stability report UI (with M2). Owner approved merging `m5-real-masks` and `m9-perf-schema` to `main`.
 
 - 2026-10-13 (session 9, B4): ELOT0138 measured as the second real shot (7 objects, one SAM 3.1 run; 0008 item 9): rigid objects clean, people 14 and 18 needs-key, key density about 100 even when static. Engine finding: ambiguous click objects change at restarts (block on island), proposed follow-up. Owner asked for research on soft-edge mattes (HANDOFF next step 8).
 
