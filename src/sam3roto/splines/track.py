@@ -8,8 +8,8 @@ of that correction is kept, so points never slide along the outline.
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
+import cv2
 import numpy as np
-from scipy import ndimage
 from scipy.optimize import least_squares
 
 from sam3roto.splines.bezier import coverage_iou, cubic
@@ -30,6 +30,14 @@ class TrackSettings:
     affine_depth_px: float = 8.0  # interior region used for the shape's affine motion
     local_px: tuple[float, float] = (0.5, 2.0)  # local deviation blended in over this range
     edge_px: float = 2.0  # local flow trusted only this close to the mask edge
+    # Decision 0008 item 3: keep only the normal part of the local deviation from the affine
+    # motion (along an edge its tangential part is the aperture problem).
+    local_normal_only: bool = True
+    # Decision 0008 item 4: register the key-frame mask to each frame's mask (affine ECC) and
+    # use that motion where the registered mask matches (IoU ramp), for textureless rigid
+    # objects where interior flow under-reads the motion.
+    silhouette_prior: bool = True
+    silhouette_iou: tuple[float, float] = (0.95, 0.98)
     refit_px: float = 2.5  # drift guard: mean contour distance
     refit_frames: int = 3
     min_iou: float = 0.92
@@ -93,6 +101,8 @@ class DistanceField:
 
 
 SD_MARGIN = 32  # px
+FRAME_PAD = 4  # px of "outside" added beyond a plate border the mask touches
+ECC_MAX_PX = 512  # silhouette registration works on boxes downscaled to this long side
 
 
 def signed_distance(soft: np.ndarray) -> DistanceField:
@@ -104,9 +114,17 @@ def signed_distance(soft: np.ndarray) -> DistanceField:
         zero = np.zeros((1, 1), np.float32)
         return DistanceField(far, zero, zero, 0, 0)
     x0, y0, x1, y1 = box
-    crop = inside[y0:y1, x0:x1]
-    d_in = np.asarray(ndimage.distance_transform_edt(crop))
-    d_out = np.asarray(ndimage.distance_transform_edt(~crop))
+    h, w = inside.shape
+    # Beyond the plate is outside the mask, as in `contour_from_mask` (zero padding): an
+    # outline cut by the frame edge runs along it at -0.5 px and needs an edge there.
+    px0, py0 = FRAME_PAD * (x0 == 0), FRAME_PAD * (y0 == 0)
+    px1, py1 = FRAME_PAD * (x1 == w), FRAME_PAD * (y1 == h)
+    crop = np.pad(inside[y0:y1, x0:x1], ((py0, py1), (px0, px1)))
+    x0, y0 = x0 - px0, y0 - py0
+    # Exact Euclidean distance (OpenCV's precise mask); same as scipy's EDT, about 10x
+    # faster, which matters for person-sized shapes at UHD (B4).
+    d_in = cv2.distanceTransform(crop.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    d_out = cv2.distanceTransform((~crop).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
     d = np.where(crop, 0.5 - d_in, d_out - 0.5).astype(np.float32)
     gy, gx = (np.asarray(g) for g in np.gradient(d))
     return DistanceField(d, gx, gy, x0, y0)
@@ -164,10 +182,59 @@ def predict(
         return local
     rigid = pts + np.c_[pts, np.ones(len(pts))] @ aff.T
     dev = local - rigid
+    if settings.local_normal_only:
+        dev = np.einsum("ij,ij->i", dev, n)[:, None] * n
     lo, hi = settings.local_px
     w = np.clip((np.linalg.norm(dev, axis=1) - lo) / (hi - lo), 0.0, 1.0)
     w = np.where(np.abs(sd.at(pts)) <= settings.edge_px, w, 0.0)
     return rigid + w[:, None] * dev
+
+
+def register_silhouette(
+    key_mask: np.ndarray, mask: np.ndarray, w0: np.ndarray, blur: float = 3.0
+) -> tuple[np.ndarray, float]:
+    """Affine warp (2, 3) taking key-frame mask coordinates to `mask`, by ECC on blurred
+    masks over their joint box, warm-started from `w0`; and the IoU of the warped key mask
+    with `mask` (0 when ECC fails). Boxes over `ECC_MAX_PX` are registered downscaled."""
+    k_in, m_in = key_mask >= 0.5, mask >= 0.5
+    box = _bbox(k_in | m_in, 48)
+    if box is None or not k_in.any() or not m_in.any():
+        return w0, 0.0
+    x0, y0, x1, y1 = box
+    bw, bh = x1 - x0, y1 - y0
+    f = min(1.0, ECC_MAX_PX / max(bw, bh))
+    size = (max(8, round(bw * f)), max(8, round(bh * f)))
+    sc = np.array([size[0] / bw, size[1] / bh])  # scaled px = sc * (box px + 0.5) - 0.5
+    c = 0.5 * (sc - 1.0)
+    b = np.array([x0, y0], np.float64)
+
+    def soft(m: np.ndarray) -> np.ndarray:
+        crop = m[y0:y1, x0:x1].astype(np.float32)
+        if f < 1.0:
+            crop = cv2.resize(crop, size, interpolation=cv2.INTER_AREA)
+        return cv2.GaussianBlur(crop, (0, 0), max(1.0, blur * f))
+
+    # Plate coordinates -> box coordinates -> scaled box coordinates (x_s = sc * x + c).
+    a0 = w0[:, :2].astype(np.float64)
+    t0 = a0 @ b + w0[:, 2] - b
+    a_s = a0 * sc[:, None] / sc[None, :]
+    ws = np.c_[a_s, sc * t0 + c - a_s @ c].astype(np.float32)
+    crit = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 100, 1e-5)
+    tmpl, img = soft(k_in), soft(m_in)
+    try:
+        _, ws = cv2.findTransformECC(
+            tmpl, img, ws, cv2.MOTION_AFFINE, crit, np.ones(tmpl.shape, np.uint8), 5
+        )
+    except cv2.error:
+        return w0, 0.0
+    a_s = ws[:, :2].astype(np.float64)
+    a = a_s * sc[None, :] / sc[:, None]
+    t = (ws[:, 2] - c + a_s @ c) / sc
+    w = np.c_[a, t + b - a @ b]
+    warped = cv2.warpAffine(tmpl, ws, size) >= 0.5
+    sub = img >= 0.5
+    union = np.logical_or(warped, sub).sum()
+    return w, float(np.logical_and(warped, sub).sum() / max(union, 1))
 
 
 def solve(
@@ -402,6 +469,7 @@ def track(
         prev: np.ndarray | None = None
         cur = key_pts
         t = key
+        w_sil = np.eye(2, 3)
         while 0 <= t + direction < t_count:
             if cancelled and cancelled():
                 raise InterruptedError
@@ -410,6 +478,12 @@ def track(
                 if f not in sds:
                     sds[f] = signed_distance(masks[f])
             pred = predict(cur, flows(t, nxt), st, sds[t])
+            if st.silhouette_prior:
+                w_sil, sil_iou = register_silhouette(masks[key], masks[nxt], w_sil)
+                lo, hi = st.silhouette_iou
+                c = float(np.clip((sil_iou - lo) / (hi - lo), 0.0, 1.0))
+                if c > 0.0:
+                    pred = c * (key_pts @ w_sil[:, :2].T + w_sil[:, 2]) + (1.0 - c) * pred
             sd = sds[nxt]
             pp = np.roll(pred, -1, axis=0) - pred
             rest = rest0 * (np.linalg.norm(pp, axis=1).sum() / perim0)
