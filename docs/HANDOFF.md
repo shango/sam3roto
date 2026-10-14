@@ -1,8 +1,16 @@
 # Handoff: SAM 3 Roto build
 
-Last updated: 2026-10-14, end of session 10 (the owner stopped and will clear context). **`main`** holds everything through B4, A13 and A14 (merged and pushed this session after ruff, pyright, CPU 522 passed and GPU 16 passed on the merged code; projects now save as schema 2, schema 1 migrates on open). **`m5-temporal-smoothing`** (pushed, not merged): the key density work (0008 approval 2, two new settings, both off by default) and decision 0009 (soft-edge matte research, proposed).
+Last updated: 2026-10-14, session 11 (in progress). **`main`** holds everything through B4, A13 and A14 (merged and pushed in session 10; projects save as schema 2, schema 1 migrates on open). **`m5-temporal-smoothing`** (pushed, not merged yet): the key density work (0008 approval 2) and decision 0009.
 
-**Next session, first:** ask the owner the open decisions below (they block the next code). (1) Spline defaults from session 10 (0008, "Item 6, measured in session 10"): `temporal_radius` 2 (covered by approval 2) and `handle_carry_px` 0.25 (new, needs approval) as defaults; `key_tol` 1.0 instead of PRD 9's 0.5 (PRD change); then merge `m5-temporal-smoothing` (run the CPU suite and `-m slow tests/unit/test_spline_real_shots.py`; with radius 2 on, the pressure cooker's IoU min is 0.941 against the 0.95 gate because of the engine restart leak, so either the engine follow-up comes first or that gate covers 1001-1211 with a written reason). (2) Engine follow-up for click-object restarts (ELOT0138 island, block and now the cooker's shelf leak from 1212): other objects' masks as negative clicks at restarts; needs approval (0007 territory). (3) Decision 0009's nine questions (training-data policy for permissive matting weights, evaluation-only use of SAM2Matting, LTX license items for legal, PRD v2 backlog correction, B3a plan changes). (4) Then A10 (`.rbj` writer, schema, importers) on a new branch from `main`. Branch state: see "Where things are".
+**Commit and push at every green checkpoint** (owner, session 11): this box is powered off by its host without warning (session 10's successor was cut at 08:40 by User32 1074 while waiting on the owner's answers; nothing was lost). Keep this file current before each commit.
+
+**Owner's decisions, session 11 (2026-10-14), being built now:**
+1. Spline defaults: `temporal_radius` 2 and `handle_carry_px` 0.25 on by default (0008 approvals 6 and 7). The pressure cooker's real-shot gate covers 1001-1211 until the engine restart fix lands (the SAM mask leaks into the shelf from the 1212 restart); the fix brings back the full range.
+2. `key_tol` default 1.0 px (PRD 9 changed from 0.5). Existing projects keep the value stored per object.
+3. Engine fix for click-object restarts (other objects' masks as negative clicks at restarts; CLI propagation in the prompting process) **approved, build after A10**: decision 0010.
+4. Decision 0009's nine questions deferred to B3a (ask again before B3a starts).
+
+**Session 11 plan:** (a) defaults, PRD 9, gate change, docs on `m5-temporal-smoothing`; CPU suite and `-m slow tests/unit/test_spline_real_shots.py`; commit, push, merge to `main`, push. (b) A10 (`.rbj` writer, schema, importers) on a new branch from `main`. (c) Then decision 0010 on the GPU box. Branch state: see "Where things are".
 
 Read in this order: this file, `docs/BUILD_PLAN.md` (status table and handoff log), `docs/decisions/0007-sam31-object-groups-and-box-prompts.md`, `docs/sam3_api_notes.md` ("How the adapter drives SAM 3.1"), `docs/decisions/0002-spline-flow-prediction.md` (B4 revisits it), then PRD 9 and 14.
 
@@ -59,7 +67,7 @@ Read in this order: this file, `docs/BUILD_PLAN.md` (status table and handoff lo
 
 ## Environment quirks on this box
 
-- **Shadow cloud PC:** the host can power the VM off without warning. It looks like a crash but is a clean shutdown: check the System event log (User32 1074, Kernel-Power 109, no BugCheck) before suspecting the driver or code. An Event 41 at the next boot right after a User32 1074 means the host cut power partway through its own shutdown (session 6 end, 11:25), still not our code. Run long GPU jobs in the background with a log file and incremental results, and **ask the owner to commit at each green checkpoint** (sessions 6 and 8 lost nothing, but only by luck: both ended uncommitted).
+- **Shadow cloud PC:** the host can power the VM off without warning. It looks like a crash but is a clean shutdown: check the System event log (User32 1074, Kernel-Power 109, no BugCheck) before suspecting the driver or code. An Event 41 at the next boot right after a User32 1074 means the host cut power partway through its own shutdown (session 6 end, 11:25), still not our code. Run long GPU jobs in the background with a log file and incremental results, and **commit and push at each green checkpoint** (standing permission from the owner since session 11; sessions 6 and 8 lost nothing, but only by luck: both ended uncommitted). Session 11 started after a fifth power-off (2026-10-14 08:40, during an unanswered question; nothing lost).
 - **uv** (0.13.0, winget). If not on PATH: `%LOCALAPPDATA%\Microsoft\WinGet\Packages\astral-sh.uv_Microsoft.Winget.Source_8wekyb3d8bbwe\uv.exe`; in Git Bash `export PATH="$(cygpath "$LOCALAPPDATA")/Microsoft/WinGet/Packages/astral-sh.uv_Microsoft.Winget.Source_8wekyb3d8bbwe:$PATH"`.
 - **Python 3.12.15** is uv-managed, no system Python. The `cpython-3.12` minor-version link is broken; to recreate `.venv` pass `--python "%APPDATA%\uv\python\cpython-3.12.15-windows-x86_64-none\python.exe"`. With `.venv` in place, `uv sync --extra engine` works. `uv add --no-sync` while a GPU job runs, then sync after it.
 - **Always use `uv run`** for ruff, pyright and pytest (`.venv\Scripts\pyright` directly reports bogus missing imports).
@@ -111,5 +119,5 @@ Read in this order: this file, `docs/BUILD_PLAN.md` (status table and handoff lo
 - Do not use `# fmt: skip` inside expressions (ruff RUF028).
 - Explain decision docs in plain language (problem, each change, artist-facing impact, what approval unlocks) before asking the user to sign off.
 - Ask before adding any dependency, even one an upstream package forgot to declare.
-- Commit or push only when the user asks.
+- Commit and push at every green checkpoint, with this file updated first (owner, 2026-10-14, because the box powers off). Merging to `main` still needs the milestone checks and the owner's go-ahead.
 - No em dashes anywhere. Commit trailer: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.

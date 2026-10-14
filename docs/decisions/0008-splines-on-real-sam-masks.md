@@ -1,6 +1,6 @@
 # 0008: Splines on real SAM 3.1 masks (B4 revisit of decision 0002)
 
-Date: 2026-10-13. Status: **accepted** (all five approvals, project owner, 2026-10-13). Revisits decision 0002 as it required ("must be revisited on the GPU box with real SAM 3.1 masks before thresholds are frozen"). Evidence: ELOT0191 (UHD 3840x2160, 240 frames, SAM 3.1 logits from B3), `tools/spline_real.py`, raw results in `plates/b4/` (not in git).
+Date: 2026-10-13. Status: **accepted** (all five approvals, project owner, 2026-10-13; approvals 6 to 8 on 2026-10-14). Revisits decision 0002 as it required ("must be revisited on the GPU box with real SAM 3.1 masks before thresholds are frozen"). Evidence: ELOT0191 (UHD 3840x2160, 240 frames, SAM 3.1 logits from B3), `tools/spline_real.py`, raw results in `plates/b4/` (not in git).
 
 ## Problem
 
@@ -215,6 +215,10 @@ Done on approval: items 3 and 4 are the defaults (`TrackSettings`); every spline
 3. Person-sized, non-rigid objects (item 5): no tracker change. The slide gates stay on rigid and hard-surface objects; a gesturing person is judged by fit IoU and the drift guard, and the documented workflow is one object per body part (M3 object split).
 4. Follow-up for item 8: band-limited distance fields and IoU, with an NFR-05 test at UHD on a person-sized shape.
 5. Re-key changes from item 5: no blend into a re-key that fell back to a full refit, and a bounded slide along the outline in the identity-preserving refit before falling back.
+
+6. (2026-10-14, item 6) `temporal_radius` 2 is the default (`SplineJobSettings`), completing approval 2.
+7. (2026-10-14, item 6) `handle_carry_px` 0.25 is the default (`TrackSettings`, stage 4 step 5).
+8. (2026-10-14, item 6) `key_tol` default 1.0 px instead of 0.5 (PRD 9 and FR-SPL-06 defaults changed; projects keep the value stored per object). Until decision 0010 (neighbour negatives at click restarts, approved the same day, built after A10) clears the shelf leak, the pressure cooker's real-shot gate covers 1001-1211 (`tests/unit/test_spline_real_shots.py`).
 
 ## Artist-facing impact
 

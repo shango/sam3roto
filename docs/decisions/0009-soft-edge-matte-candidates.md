@@ -1,6 +1,6 @@
 # 0009: Soft-edge matte candidates for the B3a spike (PRD 2, 10.1, 16; decision 0004)
 
-Date: 2026-10-14. Status: **proposed** (research note for the project owner, asked for on 2026-10-13; no code changed). Needs the owner's answers to section 9 before B3a runs. Written by a research agent in session 10 and checked against the repo.
+Date: 2026-10-14. Status: **proposed** (research note for the project owner, asked for on 2026-10-13; no code changed). Needs the owner's answers to section 9 before B3a runs; the owner deferred them to B3a on 2026-10-14 (ask again before B3a starts). Written by a research agent in session 10 and checked against the repo.
 
 Scope: ways to turn SAM 3.1's hard masks and low-resolution logits into soft alpha (hair, motion blur, defocus, semi-transparency) for per-object alpha and Cryptomatte coverage. Licenses were checked at the source (repo LICENSE files, Hugging Face model cards) on 2026-10-14, with the weights checked separately from the code. Anything that could not be confirmed at the source is marked **unverified**. This is not legal advice.
 
