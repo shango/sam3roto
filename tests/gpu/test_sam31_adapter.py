@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from sam3roto.engine.adapter import AdapterOOM, MaskResult
-from sam3roto.engine.seeding import mask_iou
+from sam3roto.engine.seeding import NEIGHBOUR_MARGIN, mask_iou, neighbour_clicks, seed_points
 from sam3roto.io import model_frames
 from sam3roto.io.model_frames import ModelFrames
 from sam3roto.store import logits as lg
@@ -146,11 +146,14 @@ def _unbroken(adapter, mf: ModelFrames, setup, n: int) -> dict[int, dict[str, Ma
     return frames
 
 
-def _restart(adapter, mf, ref, lo: int, n: int, concept: str | None) -> dict[str, float]:
+def _restart(
+    adapter, mf, ref, lo: int, n: int, concept: str | None, neighbours: bool = False
+) -> dict[str, float]:
     adapter.open(_folder(mf, lo, n - lo), n - lo)
     objs = sorted(ref[lo])
     for o in objs:
-        adapter.add_mask(0, o, ref[lo][o].mask, concept)
+        nbs = [ref[lo][other].mask for other in objs if other != o] if neighbours else []
+        adapter.add_mask(0, o, ref[lo][o].mask, concept, nbs)
     frames = _run(adapter, 0, n - lo - 1, objs)
     adapter.close()
     return {
@@ -186,6 +189,97 @@ def test_window_restart_click_group(adapter, mf: ModelFrames) -> None:
     ref = _unbroken(adapter, mf, setup, 90)
     ious = _restart(adapter, mf, ref, 50, 90, None)
     assert ious["person"] > 0.99, ious
+
+
+def test_window_restart_with_neighbours(adapter, mf: ModelFrames, monkeypatch) -> None:
+    """Decision 0010 item 1: each click object restarts with a negative click inside every
+    nearby neighbour, placed before the corrections, and still follows an unbroken run."""
+
+    def setup() -> list[str]:
+        adapter.add_points(0, "person", PERSON, [1, 1, 1])
+        adapter.add_box(0, "headrest", HEADREST_BOX)
+        adapter.add_points(0, "speaker", SPEAKER, [1])
+        return ["headrest", "person", "speaker"]
+
+    ref = _unbroken(adapter, mf, setup, 90)
+    # Record each restart's prompt before the session closes.
+    sent: dict[str, tuple[list[tuple[float, float]], list[int]]] = {}
+    seed = adapter._seed
+
+    def recording_seed(obj, s) -> None:
+        seed(obj, s)
+        p = adapter._clicks[obj].prompts.get(s.frame)
+        if p is not None:
+            sent[obj] = (list(p.points), list(p.labels))
+
+    monkeypatch.setattr(adapter, "_seed", recording_seed)
+    ious = _restart(adapter, mf, ref, 50, 90, None, neighbours=True)
+    assert len(ious) == 3 and min(ious.values()) > 0.98, ious
+    margin = NEIGHBOUR_MARGIN * max(mf.width, mf.height)
+    for o, (pts, labels) in sent.items():
+        mask = ref[50][o].mask
+        n_pos = len(seed_points(mask))
+        others = [ref[50][x].mask for x in sorted(ref[50]) if x != o]
+        neg = neighbour_clicks(mask, others, margin)
+        assert labels[:n_pos] == [1] * n_pos and labels[n_pos : n_pos + len(neg)] == [0] * len(neg)
+        assert pts[n_pos : n_pos + len(neg)] == neg, o
+
+
+def test_engine_first_windows_continue_the_prompt_session(
+    adapter, mf: ModelFrames, tmp_path: Path
+) -> None:
+    """Decision 0010 item 2 on the real engine: a click propagated both ways in the
+    session it was made in gives the same masks as one unbroken session, up to the first
+    window restart (which reopens the session as before)."""
+    import shutil
+
+    from sam3roto.core.project import Project
+    from sam3roto.core.prompts import PromptLog
+    from sam3roto.engine.server import Engine
+    from sam3roto.rpc import protocol as P
+
+    folder = tmp_path / "e191.s3r"
+    folder.mkdir()
+    shutil.copy(PROJECT / "project.json", folder)
+    (folder / "prompts.jsonl").touch()
+    shutil.copytree(
+        PROJECT / "cache" / "model_frames" / mf.folder.name,
+        mf_copy := (folder / "cache" / "model_frames" / mf.folder.name),
+        ignore=shutil.ignore_patterns("win_*"),
+    )
+    assert mf_copy.exists()
+    proj = Project.load(folder)
+    assert proj.add_object("person").id == "obj_0001"
+    proj.save(folder)
+    eng = Engine(adapter, lambda m: None, chunk_len=40)
+    eng.session_open(P.SessionOpen(project=str(folder)))
+    f0 = mf.first + 30
+    plate_pts = [(x / mf.scale, y / mf.scale) for x, y in PERSON]
+    PromptLog(folder / "prompts.jsonl").append(f0, "obj_0001", "pos_click")
+    eng.prompt_points(P.PromptPoints(frame=f0, obj="obj_0001", points=plate_pts, labels=[1, 1, 1]))
+    assert eng.session == (f0 - 20, f0 + 19)
+    replies: list = []
+    eng.propagate(
+        P.Propagate(start=f0, direction="both", in_frame=mf.first, out_frame=mf.first + 59),
+        replies.append,
+    )
+    assert eng.store is not None
+    store = eng.store
+    # The same click in one session over the same 60 frames.
+    adapter.open(_folder(mf, 0), N)
+    adapter.add_points(30, "person", PERSON, [1, 1, 1])
+    ref = {**_run(adapter, 30, N - 1, ["person"]), **_run(adapter, 30, 0, ["person"])}
+    adapter.close()
+    # Kept from the prompt session: up to the seed frames of the next windows (1041, 1020);
+    # frames past them are rewritten by those windows.
+    in_session = [f for f in range(f0 - 11, f0 + 11) if f != f0]
+    ious = []
+    for f in in_session:
+        rec = store.get("obj_0001", f)
+        assert rec is not None, f
+        ious.append(mask_iou(rec.mask, ref[f - mf.first]["person"].mask))
+    eng.session_close()
+    assert min(ious) > 0.995, min(ious)
 
 
 def test_occluder_split_seed_covers_both_pieces(adapter, mf: ModelFrames) -> None:

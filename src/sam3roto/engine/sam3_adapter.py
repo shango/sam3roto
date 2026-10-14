@@ -17,8 +17,9 @@ How SAM 3.1 is driven (decision 0007):
 - A box is sent to the tracker as two corner points (labels 2 and 3), so it means "this
   object" and does not reset the session (upstream's box prompt is a detector exemplar).
 - Window restarts: a text group re-runs its text on the restart frame and matches
-  detections to the carried masks; a click object is seeded by interior clicks plus
-  correction clicks (`engine.seeding`).
+  detections to the carried masks; a click object is seeded by interior clicks, a
+  negative click inside each nearby neighbouring object (decision 0010), and correction
+  clicks (`engine.seeding`).
 - Upstream's predictor enters bf16 autocast in its constructor, which is thread-local.
   Inference runs on the engine's worker thread, so every call here enters autocast and
   inference mode itself.
@@ -32,7 +33,7 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,7 +44,14 @@ import numpy as np
 
 from sam3roto.engine.adapter import AdapterOOM, Direction, FrameMasks, MaskResult
 from sam3roto.engine.sam3_compat import load_model_builder
-from sam3roto.engine.seeding import correction_click, mask_iou, match_detections, seed_points
+from sam3roto.engine.seeding import (
+    NEIGHBOUR_MARGIN,
+    correction_click,
+    mask_iou,
+    match_detections,
+    neighbour_clicks,
+    seed_points,
+)
 from sam3roto.rpc.protocol import RpcError
 
 log = logging.getLogger("sam3roto.engine.sam3")
@@ -122,9 +130,19 @@ class _Prompt:
 
 
 @dataclass
+class _Seed:
+    """A pending restart of a click object from its mask on `frame`, with the other
+    objects' masks on that frame (decision 0010 item 1)."""
+
+    frame: int
+    mask: np.ndarray
+    neighbours: list[np.ndarray] = field(default_factory=list)
+
+
+@dataclass
 class _ClickObj:
     prompts: dict[int, _Prompt] = field(default_factory=dict)
-    seeds: list[tuple[int, np.ndarray]] = field(default_factory=list)  # pending (frame, mask)
+    seeds: list[_Seed] = field(default_factory=list)
 
 
 @dataclass
@@ -136,6 +154,8 @@ class _Text:
     frame: int
     masks: dict[str, np.ndarray]
     resolved: bool = True  # carried masks already matched to detections
+    # Neighbours of carried objects, kept for an object that falls back to clicks.
+    neighbours: dict[str, list[np.ndarray]] = field(default_factory=dict)
 
 
 class _LogitsTap:
@@ -450,17 +470,23 @@ class Sam31Adapter:
             obj_id=self._up[obj],
         )["outputs"]
 
-    def _seed(self, obj: str, frame: int, mask: np.ndarray) -> None:
-        """Seed clicks plus correction clicks until SAM reproduces `mask` on `frame`."""
+    def _seed(self, obj: str, seed: _Seed) -> None:
+        """Seed clicks, a negative click in each nearby neighbour, then correction clicks
+        until SAM reproduces the seed mask on its frame (decisions 0007, 0010)."""
+        frame, mask = seed.frame, seed.mask
         pts = seed_points(mask)
         if not pts:
             return
-        p = self._clicks[obj].prompts[frame] = _Prompt(None, pts, [1] * len(pts))
+        neg = neighbour_clicks(mask, seed.neighbours, NEIGHBOUR_MARGIN * max(self.w, self.h))
+        avoid = np.logical_or.reduce(seed.neighbours) if seed.neighbours else None
+        p = self._clicks[obj].prompts[frame] = _Prompt(
+            None, pts + neg, [1] * len(pts) + [0] * len(neg)
+        )
         got, _ = self._mask(self._send(obj, frame), self._up[obj])
         for _ in range(SEED_ROUNDS):
             if mask_iou(got, mask) >= SEED_IOU:
                 break
-            fix = correction_click(mask, got)
+            fix = correction_click(mask, got, avoid)
             if fix is None:
                 break
             p.points.append(fix[0])
@@ -478,8 +504,7 @@ class Sam31Adapter:
             self._loaded = ("click", 0)
         for obj, c in self._clicks.items():
             while c.seeds:
-                frame, mask = c.seeds.pop(0)
-                self._seed(obj, frame, mask)
+                self._seed(obj, c.seeds.pop(0))
 
     def _to_clicks(self, obj: str) -> _ClickObj:
         """`obj`'s click-group record; a text object moves over, seeded from its mask."""
@@ -488,7 +513,7 @@ class Sam31Adapter:
                 mask = t.masks.pop(obj)
                 if self._loaded == ("text", self._texts.index(t)):
                     self._loaded = None  # its detector track must not be reused
-                self._clicks[obj] = _ClickObj(seeds=[(t.frame, mask)])
+                self._clicks[obj] = _ClickObj(seeds=[_Seed(t.frame, mask)])
                 break
         return self._clicks.setdefault(obj, _ClickObj())
 
@@ -533,7 +558,8 @@ class Sam31Adapter:
         _, match = self._detect(t)
         for obj in [o for o in t.masks if o not in match]:
             # No detection matches it (now): track it as a click object instead.
-            self._clicks[obj] = _ClickObj(seeds=[(t.frame, t.masks.pop(obj))])
+            seed = _Seed(t.frame, t.masks.pop(obj), t.neighbours.pop(obj, []))
+            self._clicks[obj] = _ClickObj(seeds=[seed])
         t.resolved = True
 
     def add_concept(self, frame: int, text: str, score_threshold: float) -> list[MaskResult]:
@@ -559,6 +585,8 @@ class Sam31Adapter:
         for t in self._texts:
             if old in t.masks:
                 t.masks[new] = t.masks.pop(old)
+            if old in t.neighbours:
+                t.neighbours[new] = t.neighbours.pop(old)
         if old in self._clicks:
             self._clicks[new] = self._clicks.pop(old)
         if old in self._up:
@@ -566,17 +594,27 @@ class Sam31Adapter:
 
     # Window restarts and propagation ------------------------------------------------
 
-    def add_mask(self, frame: int, obj: str, mask: np.ndarray, concept: str | None = None) -> None:
+    def add_mask(
+        self,
+        frame: int,
+        obj: str,
+        mask: np.ndarray,
+        concept: str | None = None,
+        neighbours: Sequence[np.ndarray] = (),
+    ) -> None:
         if not mask.any():
             return
+        nbs = [np.asarray(n, bool) for n in neighbours]
         if concept is None:
-            self._clicks.setdefault(obj, _ClickObj()).seeds.append((frame, mask.astype(bool)))
+            seed = _Seed(frame, mask.astype(bool), nbs)
+            self._clicks.setdefault(obj, _ClickObj()).seeds.append(seed)
             return
         t = next((t for t in self._texts if t.text == concept and t.frame == frame), None)
         if t is None:
             t = _Text(concept, frame, {}, resolved=False)
             self._texts.append(t)
         t.masks[obj] = mask.astype(bool)
+        t.neighbours[obj] = nbs
         t.resolved = False
 
     def passes(self, objs: list[str]) -> list[list[str]]:
@@ -637,6 +675,7 @@ class Sam31Adapter:
         # Rebuilt from the record on next use; never removed inside a detector session.
         for t in self._texts:
             t.masks.pop(obj, None)
+            t.neighbours.pop(obj, None)
         if self._clicks.pop(obj, None) is not None and self._loaded == ("click", 0):
             self._loaded = None
         self._up.pop(obj, None)

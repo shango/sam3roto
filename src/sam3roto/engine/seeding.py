@@ -9,6 +9,11 @@ a headrest came back with its seat), so `correction_click` adds clicks at the ce
 the largest remaining error, as in SAM's own interactive training, until the restart
 frame matches. Text objects restart by re-running the text and matching detections to
 the carried masks (`match_detections`).
+
+An object resting on or touching another one can come back as its neighbour, or with it
+(ELOT0138: a butcher block on an island). So every other object's mask on the restart frame
+also takes part (decision 0010 item 1): `neighbour_clicks` puts a negative click inside each
+neighbour near the object, and a correction inside any neighbour is always negative.
 """
 
 import cv2
@@ -20,6 +25,9 @@ MIN_RADIUS = 1.0  # px; thinner than this is not a usable click target
 EXTRA_MIN_RADIUS = 2.0
 EXTRA_MIN_AREA = 0.01  # fraction of the largest piece's area
 SPREAD = 1.5  # next click at least this many inscribed radii away
+# Neighbours closer than this (fraction of the frame's long edge) get a negative click;
+# about 41 px on 2048 model frames. Provisional until the ELOT0138 rerun (decision 0010).
+NEIGHBOUR_MARGIN = 0.02
 
 
 def seed_points(mask: np.ndarray) -> list[tuple[float, float]]:
@@ -58,10 +66,35 @@ def seed_points(mask: np.ndarray) -> list[tuple[float, float]]:
     return pts
 
 
-def correction_click(target: np.ndarray, got: np.ndarray) -> tuple[tuple[float, float], int] | None:
+def neighbour_clicks(
+    mask: np.ndarray, neighbours: list[np.ndarray], margin_px: float
+) -> list[tuple[float, float]]:
+    """Negative clicks (x, y) for an object restarting from `mask`: one at the most interior
+    point of each neighbour's own pixels (outside `mask`) for every neighbour that comes
+    within `margin_px` of `mask`, in the order of `neighbours`."""
+    m = np.ascontiguousarray(mask, dtype=np.uint8)
+    if not m.any():
+        return []
+    gap = cv2.distanceTransform(1 - m, cv2.DIST_L2, 5)  # distance to the object
+    out: list[tuple[float, float]] = []
+    for nb in neighbours:
+        own = np.asarray(nb, bool) & ~mask.astype(bool)
+        if not own.any() or float(gap[own].min()) > margin_px:
+            continue
+        dist = cv2.distanceTransform(own.astype(np.uint8), cv2.DIST_L2, 5)
+        y, x = np.unravel_index(int(np.argmax(dist)), dist.shape)
+        if dist[y, x] > MIN_RADIUS:
+            out.append((float(x), float(y)))
+    return out
+
+
+def correction_click(
+    target: np.ndarray, got: np.ndarray, avoid: np.ndarray | None = None
+) -> tuple[tuple[float, float], int] | None:
     """Next click to turn `got` into `target`: the most interior point of the largest
-    error region, positive (1) if SAM missed it, negative (0) if SAM added it. None when
-    the errors are only edge slivers (no point deeper than `EXTRA_MIN_RADIUS`)."""
+    error region, positive (1) if SAM missed it, negative (0) if SAM added it, and always
+    negative inside `avoid` (the neighbours' masks). None when the errors are only edge
+    slivers (no point deeper than `EXTRA_MIN_RADIUS`)."""
     best: tuple[float, tuple[float, float], int] | None = None
     for err, label in ((target & ~got, 1), (got & ~target, 0)):
         if not err.any():
@@ -71,7 +104,12 @@ def correction_click(target: np.ndarray, got: np.ndarray) -> tuple[tuple[float, 
         r = float(dist[y, x])
         if r > EXTRA_MIN_RADIUS and (best is None or r > best[0]):
             best = (r, (float(x), float(y)), label)
-    return None if best is None else (best[1], best[2])
+    if best is None:
+        return None
+    (x, y), label = best[1], best[2]
+    if avoid is not None and avoid[int(y), int(x)]:
+        label = 0
+    return (x, y), label
 
 
 def mask_iou(a: np.ndarray, b: np.ndarray) -> float:

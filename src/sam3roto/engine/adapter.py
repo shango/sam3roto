@@ -5,7 +5,7 @@ Coordinates in and out are model-frame pixels. Frame arguments are session indic
 SAM integer object IDs are the adapter's business; the engine uses app IDs (`obj_0001`).
 """
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -53,10 +53,18 @@ class SamAdapter(Protocol):
 
     def rename_object(self, old: str, new: str) -> None: ...
 
-    def add_mask(self, frame: int, obj: str, mask: np.ndarray, concept: str | None = None) -> None:
+    def add_mask(
+        self,
+        frame: int,
+        obj: str,
+        mask: np.ndarray,
+        concept: str | None = None,
+        neighbours: Sequence[np.ndarray] = (),
+    ) -> None:
         """Carry `obj` into a new window from its mask on the restart frame. `concept` is
         the text prompt that created it, if it is still tracked by that text (decision
-        0007); None for clicked, boxed and corrected objects."""
+        0007); None for clicked, boxed and corrected objects. `neighbours` are the other
+        objects' masks on that frame, any group (decision 0010 item 1)."""
         ...
 
     def passes(self, objs: list[str]) -> list[list[str]]:

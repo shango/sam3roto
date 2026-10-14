@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from make_synthetic import ShotSpec, _pose, make_shot, write_shot
 
-from sam3roto.cli import create_project
+from sam3roto.cli import create_project, prompt_groups
 from sam3roto.cli import main as cli_main
 from sam3roto.core.project import Project
 from sam3roto.core.prompts import PromptLog
@@ -196,6 +196,57 @@ def test_chunked_equals_unchunked(shot_dir: Path, project: Path, tmp_path: Path)
     assert len(list((eng.mf.folder).glob("win_*"))) >= 2  # type: ignore[union-attr]
 
 
+def test_first_windows_continue_the_prompt_session(shot_dir: Path, project: Path) -> None:
+    """Decision 0010 item 2: both legs start inside the session the click was made in, so
+    the clicked object never restarts from its stored mask on the prompt frame; later
+    windows restart as before, seeded `overlap` frames back."""
+    eng, rec = _engine(shot_dir, chunk_len=24)
+    eng.session_open(P.SessionOpen(project=str(project)))
+    _click(eng, 1015)
+    fake: FakeSamAdapter = eng.adapter  # type: ignore[assignment]
+    assert fake.opened == [(2, 24)]  # the prompt session covers 1003-1026
+    _propagate(eng, start=1015, direction="both")
+    assert rec.of("job_done")[-1]["status"] == "ok"
+    # fwd 1015-1026 and bwd 1015-1003 in the prompt session, then 1017-1030 and 1012-1001.
+    assert fake.opened == [(2, 24), (16, 14), (0, 12)]
+    assert [(f + FIRST, o) for f, o, _ in fake.restarts] == [
+        (1017, "obj_0001"),
+        (1012, "obj_0001"),
+    ]
+    assert eng.store is not None
+    assert eng.store.frames("obj_0001") == list(range(FIRST, LAST + 1))
+    assert min(_gt_iou(shot_dir, eng.store, "obj_0001", f) for f in range(FIRST, LAST + 1)) > 0.98
+    anchor = eng.store.get("obj_0001", 1015)
+    assert anchor is not None and anchor.source == "prompt"
+    last = rec.of("progress")[-1]
+    assert last["done"] == last["total"] == LAST - FIRST
+
+
+def test_restarts_get_every_other_objects_mask(shot_dir: Path, project: Path) -> None:
+    """Decision 0010 item 1: a restarting object gets the other objects' masks on the
+    restart frame as neighbours, including objects outside this propagation."""
+    eng, _ = _engine(shot_dir, chunk_len=24)
+    eng.session_open(P.SessionOpen(project=str(project)))
+    _click(eng, 1015)
+    cx, cy = _center(1015)
+    box = (cx - 60, cy - 60, cx + 60, cy + 60)
+    eng.prompt_box(P.PromptBox(frame=1015, obj="obj_0002", box=box))
+    _propagate(eng, start=1015, direction="both")
+    fake: FakeSamAdapter = eng.adapter  # type: ignore[assignment]
+    got = sorted((f + FIRST, o, n) for f, o, n in fake.restarts)
+    assert got == [
+        (1012, "obj_0001", 1),
+        (1012, "obj_0002", 1),
+        (1017, "obj_0001", 1),
+        (1017, "obj_0002", 1),
+    ]
+    # Only obj_0001 propagates now; obj_0002's stored masks still count as a neighbour.
+    fake.restarts.clear()
+    _click(eng, 1015)
+    _propagate(eng, start=1015, direction="fwd", objs=["obj_0001"])
+    assert [(f + FIRST, o, n) for f, o, n in fake.restarts] == [(1017, "obj_0001", 1)]
+
+
 def test_oom_retry_then_e_oom(shot_dir: Path, project: Path) -> None:
     eng, rec = _engine(shot_dir, chunk_len=40, oom_over=25)
     eng.session_open(P.SessionOpen(project=str(project)))
@@ -286,6 +337,76 @@ def test_cli_end_to_end(shot_dir: Path, tmp_path: Path, capsys: pytest.CaptureFi
     assert store.frames("obj_0001") == list(range(FIRST, LAST + 1))
     store.close()
     assert [p["kind"] for p in map(json.loads, open(folder / "prompts.jsonl"))] == ["pos_click"]
+
+
+def test_prompt_groups_follow_command_line_order() -> None:
+    """Decision 0010 item 2: each prompt goes to the `--obj` before it."""
+    seq = [
+        ("click", [1001.0, 5.0, 6.0]),
+        ("obj", "obj_0002"),
+        ("click", [1001.0, 1.0, 2.0]),
+        ("neg", [1001.0, 3.0, 4.0]),
+        ("click", [1003.0, 7.0, 8.0]),
+        ("obj", "obj_0005"),
+        ("box", [1001.0, 0.0, 0.0, 9.0, 9.0]),
+        ("obj", "obj_0006"),
+    ]
+    assert prompt_groups(seq) == [
+        (None, {1001: [(5.0, 6.0, 1)]}, None),
+        ("obj_0002", {1001: [(1.0, 2.0, 1), (3.0, 4.0, 0)], 1003: [(7.0, 8.0, 1)]}, None),
+        ("obj_0005", {}, [1001.0, 0.0, 0.0, 9.0, 9.0]),
+        ("obj_0006", {}, None),
+    ]
+
+
+def test_cli_prompts_several_objects_then_propagates_in_one_run(
+    shot_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Decision 0010 item 2: several objects prompted and propagated by one engine."""
+    folder = _cli_project(shot_dir, tmp_path)
+    proj = Project.load(folder)
+    proj.add_object("a")
+    proj.add_object("b")
+    proj.save(folder)
+    x, y = _center(1015)
+    rc = cli_main(
+        [
+            "segment",
+            str(folder),
+            "--obj",
+            "obj_0001",
+            "--click",
+            "1015",
+            str(x),
+            str(y),
+            "--obj",
+            "obj_0002",
+            "--box",
+            "1015",
+            str(x - 60),
+            str(y - 60),
+            str(x + 60),
+            str(y + 60),
+            "--propagate",
+            "both",
+            "--start",
+            "1015",
+            "--adapter",
+            "fake",
+            "--fake-gt",
+            str(shot_dir / "gt.npz"),
+        ]
+    )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "prompt obj_0001 @ 1015" in out and "box obj_0002 @ 1015" in out
+    store = MaskStore(folder / "masks.sqlite")
+    for o in ("obj_0001", "obj_0002"):
+        assert store.frames(o) == list(range(FIRST, LAST + 1))
+    store.close()
+    log = [(p["obj"], p["kind"]) for p in map(json.loads, open(folder / "prompts.jsonl"))]
+    assert log == [("obj_0001", "pos_click"), ("obj_0002", "box")]
+    assert len(Project.load(folder).objects) == 2  # no new object
 
 
 def test_cli_cancel(shot_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

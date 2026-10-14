@@ -10,7 +10,7 @@ plus one for clicked objects, and returns low-resolution logits (`LOGITS_SIZE` s
 
 import json
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +44,9 @@ class FakeSamAdapter:
         self.gt_objs: set[str] = set()
         self.group: dict[str, str | None] = {}  # object -> concept text (None: clicked)
         self.passes_run: list[list[str]] = []  # test hook: objs of each propagate call
+        self.opened: list[tuple[int, int]] = []  # test hook: (shot index, frames) per open
+        self.restarts: list[tuple[int, str, int]] = []  # test hook: (shot index, obj,
+        # neighbour count) per add_mask
         self._gt: np.ndarray | None = None
         self.settings: dict[str, Any] = {}  # test hook: what engine.configure applied
         self.released = 0
@@ -79,6 +82,7 @@ class FakeSamAdapter:
         if meta.exists():
             shot_first = json.loads((frames_dir.parent / "meta.json").read_text())["first"]
             self.first = json.loads(meta.read_text())["first"] - shot_first
+        self.opened.append((self.first, frame_count))
         self.objs.clear()
         self.gt_objs.clear()
         self.group.clear()
@@ -165,7 +169,15 @@ class FakeSamAdapter:
             self.gt_objs.discard(old)
             self.gt_objs.add(new)
 
-    def add_mask(self, frame: int, obj: str, mask: np.ndarray, concept: str | None = None) -> None:
+    def add_mask(
+        self,
+        frame: int,
+        obj: str,
+        mask: np.ndarray,
+        concept: str | None = None,
+        neighbours: Sequence[np.ndarray] = (),
+    ) -> None:
+        self.restarts.append((self.first + frame, obj, len(neighbours)))
         self.objs[obj] = mask.astype(bool)
         self.group[obj] = concept
         if self._gt is not None and mask.any():

@@ -2,6 +2,8 @@
 
 sam3roto-cli new "D:/sh010/plate.####.exr" D:/sh010/sh010.s3r
 sam3roto-cli segment D:/sh010/sh010.s3r --click 1001 812 433 --propagate both
+sam3roto-cli segment D:/sh010/sh010.s3r --obj obj_0001 --click 1001 812 433 \\
+    --obj obj_0002 --click 1001 300 200 --propagate both
 sam3roto-cli export D:/sh010/sh010.s3r
 """
 
@@ -86,6 +88,42 @@ def parse_sets(items: list[str]) -> dict[str, Any]:
     return out
 
 
+class _InOrder(argparse.Action):
+    """Keeps `--obj`, `--click`, `--neg` and `--box` in command-line order (`prompts`), so
+    each prompt goes to the `--obj` before it and one run can prompt several objects, then
+    propagate them in the session the prompts were made in (decision 0010 item 2)."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        namespace.prompts = [*getattr(namespace, "prompts", []), (self.dest, values)]
+
+
+Points = dict[int, list[tuple[float, float, int]]]
+
+
+def prompt_groups(seq: list[tuple[str, Any]]) -> list[tuple[str | None, Points, Any]]:
+    """`(obj, {frame: [(x, y, label)]}, box)` per `--obj`, in order; prompts before the
+    first `--obj` go to a new object (obj None)."""
+    groups: list[tuple[str | None, Points, Any]] = []
+    for dest, v in seq:
+        if dest == "obj":
+            groups.append((v, {}, None))
+            continue
+        if not groups:
+            groups.append((None, {}, None))
+        obj, pts, _ = groups[-1]
+        if dest == "box":
+            groups[-1] = (obj, pts, v)
+        else:
+            pts.setdefault(int(v[0]), []).append((v[1], v[2], 1 if dest == "click" else 0))
+    return groups
+
+
 def segment(a: argparse.Namespace) -> int:
     folder: Path = a.project
     proj = Project.load(folder)
@@ -125,32 +163,29 @@ def segment(a: argparse.Namespace) -> int:
     try:
         opened = eng.client.call("session.open", {"project": str(folder)})
         print(f"session: {opened['frame_count']} frames, model size {opened['model_size']}")
-        obj = a.obj
-        if (a.click or a.box) and obj is None:
-            obj = proj.add_object().id
-            proj.save(folder)
-        clicks: dict[int, list[tuple[float, float, int]]] = {}
-        for frame, x, y in a.click or []:
-            clicks.setdefault(int(frame), []).append((x, y, 1))
-            log.append(int(frame), obj, "pos_click", {"x": x, "y": y})
-        for frame, x, y in a.neg or []:
-            clicks.setdefault(int(frame), []).append((x, y, 0))
-            log.append(int(frame), obj, "neg_click", {"x": x, "y": y})
-        for frame, pts in clicks.items():
-            r = eng.client.call(
-                "prompt.points",
-                {
-                    "frame": frame,
-                    "obj": obj,
-                    "points": [p[:2] for p in pts],
-                    "labels": [p[2] for p in pts],
-                },
-            )
-            print(f"prompt {obj} @ {frame}: version {r['version']}")
-        if a.box:
-            frame, *box = a.box
-            log.append(int(frame), obj, "box", {"box": box})
-            eng.client.call("prompt.box", {"frame": int(frame), "obj": obj, "box": box})
+        for obj, clicks, box in prompt_groups(a.prompts):
+            if (clicks or box) and obj is None:
+                obj = proj.add_object().id
+                proj.save(folder)
+            for frame, pts in clicks.items():
+                for x, y, label in pts:
+                    kind = "pos_click" if label else "neg_click"
+                    log.append(frame, obj, kind, {"x": x, "y": y})
+                r = eng.client.call(
+                    "prompt.points",
+                    {
+                        "frame": frame,
+                        "obj": obj,
+                        "points": [p[:2] for p in pts],
+                        "labels": [p[2] for p in pts],
+                    },
+                )
+                print(f"prompt {obj} @ {frame}: version {r['version']}")
+            if box:
+                frame, *xyxy = box
+                log.append(int(frame), obj, "box", {"box": xyxy})
+                r = eng.client.call("prompt.box", {"frame": int(frame), "obj": obj, "box": xyxy})
+                print(f"box {obj} @ {int(frame)}: version {r['version']}")
         if a.concept:
             frame, text = a.concept
             r = eng.client.call("prompt.concept", {"frame": int(frame), "text": text})
@@ -190,10 +225,18 @@ def main(argv: list[str] | None = None) -> int:
     n.add_argument("--long-edge", type=int, default=2048)
     s = sub.add_parser("segment", help="prompt and propagate through the engine")
     s.add_argument("project", type=Path)
-    s.add_argument("--obj")
-    s.add_argument("--click", nargs=3, type=float, action="append", metavar=("F", "X", "Y"))
-    s.add_argument("--neg", nargs=3, type=float, action="append", metavar=("F", "X", "Y"))
-    s.add_argument("--box", nargs=5, type=float, metavar=("F", "X0", "Y0", "X1", "Y1"))
+    s.set_defaults(prompts=[])
+    s.add_argument(
+        "--obj",
+        action=_InOrder,
+        help="object the prompts after it go to (repeat for several objects); without it, "
+        "prompts make a new object",
+    )
+    s.add_argument("--click", nargs=3, type=float, action=_InOrder, metavar=("F", "X", "Y"))
+    s.add_argument("--neg", nargs=3, type=float, action=_InOrder, metavar=("F", "X", "Y"))
+    s.add_argument(
+        "--box", nargs=5, type=float, action=_InOrder, metavar=("F", "X0", "Y0", "X1", "Y1")
+    )
     s.add_argument("--concept", nargs=2, metavar=("F", "TEXT"))
     s.add_argument("--propagate", choices=("fwd", "bwd", "both"))
     s.add_argument("--start", type=int)
