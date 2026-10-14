@@ -12,6 +12,7 @@ ERROR_CODES = {
     "E_BUSY": -32004,
     "E_SESSION": -32005,
     "E_INTERNAL": -32006,
+    "E_VRAM_BUDGET": -32007,  # PERFORMANCE 9: a job predicted over budget
     "E_PARAMS": -32602,
     "E_METHOD": -32601,
 }
@@ -79,6 +80,12 @@ class Empty(BaseModel):
     pass
 
 
+class Configure(BaseModel):
+    """PERFORMANCE 10: settings by key or PRF ID (schema in `sam3roto.perf`)."""
+
+    settings: dict[str, Any]
+
+
 PARAMS: dict[str, type[BaseModel]] = {
     "engine.status": Empty,
     "session.open": SessionOpen,
@@ -90,9 +97,20 @@ PARAMS: dict[str, type[BaseModel]] = {
     "object.remove": ObjectRemove,
     "session.close": Empty,
     "engine.shutdown": Empty,  # not in PRD 7; see docs/decisions/0001-engine-shutdown.md
+    "engine.capabilities": Empty,  # PERFORMANCE 10
+    "engine.configure": Configure,
+    "engine.release_gpu": Empty,
 }
 # Answered on the main thread even while inference runs.
-IMMEDIATE = {"engine.status", "cancel", "engine.shutdown"}
+# `engine.configure` only records values; `next_job` ones wait for the next request
+# on the worker (FR-PRF-05), so it is safe while a job runs.
+IMMEDIATE = {
+    "engine.status",
+    "cancel",
+    "engine.shutdown",
+    "engine.capabilities",
+    "engine.configure",
+}
 
 
 def request(id_: int, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:

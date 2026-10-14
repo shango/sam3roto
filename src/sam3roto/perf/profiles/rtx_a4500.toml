@@ -1,0 +1,52 @@
+# NVIDIA RTX A4500 20 GB (Ampere, sm_86, WDDM with display), Shadow cloud PC.
+# Measured in the M0 spike (B2, 2026-10-13; docs/sam3_api_notes.md "Numbers" and the
+# detector batch table): ELOT0191, 240 frames, model frames 2048x1152, compile off,
+# torch 2.10.0+cu128, driver 597.16. Peaks are memory on the device (allocated plus the
+# allocator's cache), which is what fills the card.
+#
+# Model-frame size is not a term: SAM 3.1 tracks at 1008 px internally (PERFORMANCE 6.1).
+# The RTX 5090 profile replaces this as the shipped default in B5a.
+
+gpu = "NVIDIA RTX A4500"
+vram_gb = 20.0
+measured = "2026-10-13, M0 spike (B2), ELOT0191 2048x1152"
+
+[roto]
+model_gb = 4.91  # weights built and loaded
+session_gb = 4.4  # first-frame features and activations of a pass
+frame_mb = 4.7  # tracker state per tracked frame (10 MB/frame at 1 object, 26 at 4)
+object_frame_mb = 5.3  # per tracked frame and object
+detector_batch_gb = 1.27  # per detector frame beyond the first (text passes)
+
+[[roto.benchmarks]]
+pass = "click"
+objects = 1
+frames = 240
+peak_gb = 11.6
+
+[[roto.benchmarks]]
+pass = "click"
+objects = 4
+frames = 240
+peak_gb = 15.7
+
+[[roto.benchmarks]]
+pass = "text"
+objects = 3
+frames = 100
+detector_batch = 1
+peak_gb = 11.3
+
+[[roto.benchmarks]]
+pass = "text"
+objects = 3
+frames = 100
+detector_batch = 2
+peak_gb = 13.4
+
+[[roto.benchmarks]]
+pass = "text"
+objects = 3
+frames = 100
+detector_batch = 4
+peak_gb = 15.1

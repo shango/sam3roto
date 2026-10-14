@@ -438,3 +438,155 @@ def test_mask_threshold_applies_to_logits(shot_dir: Path, project: Path, thr: fl
     gt = np.load(shot_dir / "gt.npz")["masks"][1010 - FIRST]
     area, gt_area = r.mask.sum(), gt.sum()
     assert (area > gt_area) if thr < 0.5 else (area < gt_area)
+
+
+# Performance settings (A13, PERFORMANCE 10) -------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _no_machine_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The CLI reads settings.toml under LOCALAPPDATA; never the real one in tests."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
+
+
+def _job_settings(store: MaskStore, kind: str) -> dict[str, Any]:
+    rows = store.db.execute("SELECT params FROM jobs WHERE kind = ? ORDER BY rowid", (kind,))
+    return json.loads(rows.fetchall()[-1][0])["settings"]
+
+
+def test_capabilities_report_disabled_settings(shot_dir: Path) -> None:
+    """FR-PRF-03: unusable settings come back with the reason."""
+    eng, _ = _engine(shot_dir)
+    caps = eng.capabilities()
+    assert caps["gpu"] == "fake" and "Hopper" in caps["unavailable"]["use_fa3"]
+
+
+def test_configure_next_job_waits_for_the_next_request(shot_dir: Path, project: Path) -> None:
+    """FR-PRF-05: `next_job` values never change a running job; they apply at the next one."""
+    eng, _ = _engine(shot_dir)
+    eng.session_open(P.SessionOpen(project=str(project)))
+    _click(eng, 1010)
+    r = eng.configure(P.Configure(settings={"chunk_len": 48, "PRF-R10": 0.55}))
+    assert r == {"applied": ["chunk_len", "concept_threshold"], "needs_restart": [], "rejected": {}}
+    assert eng.chunk_len == 200 and eng.adapter.settings == {}  # type: ignore[attr-defined]
+    _propagate(eng, start=1010, direction="fwd")
+    assert eng.chunk_len == 48
+    assert eng.adapter.settings == {"concept_threshold": 0.55}  # type: ignore[attr-defined]
+    assert eng.store is not None
+    assert _job_settings(eng.store, "propagate")["settings"]["chunk_len"] == 48
+
+
+def test_configure_restart_and_rejections(shot_dir: Path) -> None:
+    """FR-PRF-05: `restart` values are reported back for the app to restart the engine."""
+    eng, _ = _engine(shot_dir)
+    r = eng.configure(
+        P.Configure(
+            settings={
+                "max_objects": 8,
+                "multiplex_count": 16,  # unchanged: no restart needed
+                "use_fa3": True,
+                "views": 4,
+                "turbo": 1,
+                "chunk_len": 9999,
+                "long_edge": 1536,
+                "vram_reserve_gb": 2.0,
+            }
+        )
+    )
+    assert r["needs_restart"] == ["max_objects"] and r["applied"] == ["vram_reserve_gb"]
+    assert set(r["rejected"]) == {"use_fa3", "views", "turbo", "chunk_len", "long_edge"}
+    assert "Hopper" in r["rejected"]["use_fa3"] and "unknown" in r["rejected"]["turbo"]
+    assert eng.settings["vram_reserve_gb"] == 2.0  # live
+    assert eng.settings["max_objects"] == 16 and eng.pending == {}
+
+
+def test_every_job_stores_a_settings_snapshot(shot_dir: Path, project: Path) -> None:
+    """FR-PRF-06: prompt and propagate jobs record the full effective settings and hash."""
+    eng, _ = _engine(shot_dir, chunk_len=12)
+    eng.session_open(P.SessionOpen(project=str(project)))
+    _click(eng, 1010)
+    _propagate(eng, start=1010, direction="fwd")
+    assert eng.store is not None
+    for kind in ("prompt.points", "propagate"):
+        snap = _job_settings(eng.store, kind)
+        assert snap["mode"] == "roto" and len(snap["settings_hash"]) == 16
+        assert snap["settings"]["chunk_len"] == 12 and snap["versions"]["model"] == "fake"
+        assert snap["settings"]["long_edge"] == 2048  # the project's model frames, not a preset
+
+
+def test_oom_fail_fast_policy(shot_dir: Path, project: Path) -> None:
+    """FR-PRF-12, PRF-R14: fail fast reports E_OOM without halving the window."""
+    rec = Recorder()
+    adapter = FakeSamAdapter(shot_dir / "gt.npz", oom_over=25)
+    eng = Engine(adapter, rec, settings={"oom_policy": "fail_fast", "chunk_len": 40})
+    eng.chunk_len = 24  # under the fake's limit for the click itself
+    eng.session_open(P.SessionOpen(project=str(project)))
+    _click(eng, 1001)
+    adapter.oom_over = 15
+    _propagate(eng, start=1001, direction="fwd")
+    done = rec.of("job_done")[-1]
+    assert done["status"] == "failed" and done["error"]["data"]["name"] == "E_OOM"
+    assert eng.chunk_len == 24
+
+
+def test_release_gpu(shot_dir: Path, project: Path) -> None:
+    eng, _ = _engine(shot_dir)
+    eng.session_open(P.SessionOpen(project=str(project)))
+    assert eng.release_gpu() == {"released": True}
+    assert eng.adapter.released == 1 and eng.store is None  # type: ignore[attr-defined]
+
+
+def test_configure_and_capabilities_answer_during_a_job(shot_dir: Path, project: Path) -> None:
+    """PERFORMANCE 10 over the pipe: both are answered at once while inference runs."""
+    from sam3roto.rpc.client import spawn_engine
+
+    args = ["--adapter", "fake", "--fake-gt", str(shot_dir / "gt.npz"), "--fake-delay", "0.05"]
+    eng = spawn_engine(engine_args=args)
+    try:
+        eng.client.call("session.open", {"project": str(project)})
+        x, y = _center(1001)
+        eng.client.call(
+            "prompt.points", {"frame": 1001, "obj": "obj_0001", "points": [[x, y]], "labels": [1]}
+        )
+        job = eng.client.call("propagate", {"start": 1001, "direction": "fwd"})["job"]
+        r = eng.client.call("engine.configure", {"settings": {"mask_threshold": 0.6}})
+        assert r["applied"] == ["mask_threshold"]
+        assert eng.client.call("engine.capabilities")["gpu"] == "fake"
+        with pytest.raises(RpcError) as e:
+            eng.client.call("engine.release_gpu")
+        assert e.value.name == "E_BUSY"
+        eng.client.call("cancel", {"job": job})
+    finally:
+        eng.stop()
+
+
+def test_cli_preset_and_set(
+    shot_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """FR-PRF-11: `--preset` and `--set` reach the engine and the job snapshot."""
+    folder = _cli_project(shot_dir, tmp_path)
+    x, y = _center(1015)
+    base = ["segment", str(folder), "--click", "1015", str(x), str(y), "--adapter", "fake"]
+    base += ["--fake-gt", str(shot_dir / "gt.npz")]
+    rc = cli_main([*base, "--preset", "fast", "--set", "mask_threshold=0.6", "--set", "PRF-R12=4"])
+    assert rc == 0, capsys.readouterr().out
+    store = MaskStore(folder / "masks.sqlite")
+    s = _job_settings(store, "prompt.points")["settings"]
+    store.close()
+    assert (s["mask_threshold"], s["recondition_every"], s["store_logits"]) == (0.6, 4, False)
+    for bad in (["--set", "chunk_len=9999"], ["--set", "long_edge=1536"], ["--set", "turbo=1"]):
+        assert cli_main([*base, *bad]) == 2
+        assert "error:" in capsys.readouterr().err
+
+
+def test_cli_warns_above_500_frames(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """NFR-06, decision 0006 item 1: longer shots are outside the verified range."""
+    spec = ShotSpec(shape="star", motion="static", frames=501, width=64, height=48, radius=10)
+    write_shot(make_shot(spec), tmp_path / "long")
+    assert (
+        cli_main(
+            ["new", str(tmp_path / "long" / "plate" / "plate.####.exr"), str(tmp_path / "l.s3r")]
+        )
+        == 0
+    )
+    assert "outside the verified range" in capsys.readouterr().err

@@ -11,20 +11,23 @@ import queue
 import threading
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from sam3roto import __version__
 from sam3roto.core.project import Project
 from sam3roto.core.prompts import PromptLog
 from sam3roto.engine.adapter import AdapterOOM, Direction, MaskResult, SamAdapter
-from sam3roto.engine.chunking import plan_windows
+from sam3roto.engine.chunking import OVERLAP, plan_windows
 from sam3roto.io import model_frames
 from sam3roto.io.model_frames import ModelFrames
 from sam3roto.io.model_input import ColorParams, transform_hash
 from sam3roto.io.sequence import scan
+from sam3roto.perf.schema import control, for_mode, keys_for, unavailable
+from sam3roto.perf.snapshot import snapshot
 from sam3roto.rpc import protocol as P
 from sam3roto.rpc.protocol import RpcError
 from sam3roto.rpc.transport import Channel
@@ -33,6 +36,23 @@ from sam3roto.store.masks import MaskStore
 
 log = logging.getLogger("sam3roto.engine")
 Send = Callable[[dict[str, Any]], None]
+
+# Roto engine settings (PERFORMANCE 6.1, 5): what `engine.configure` accepts.
+ENGINE_KEYS = keys_for("roto", "engine", "gpu")
+# Applied by the adapter (SAM 3.1 model attributes) rather than the engine.
+ADAPTER_KEYS = frozenset(
+    {
+        "detector_batch",
+        "concept_threshold",
+        "new_object_threshold",
+        "recondition_every",
+        "hotstart_delay",
+    }
+)
+NOT_YET = {
+    "long_edge": "set when the project is created (sam3roto-cli new --long-edge); changing it "
+    "rebuilds the model frames and marks masks stale, which comes with M2",
+}
 
 
 class Cancelled(Exception):
@@ -47,12 +67,30 @@ class Engine:
         chunk_len: int = 200,
         mask_threshold: float = 0.5,
         store_logits: bool = True,
+        settings: Mapping[str, Any] | None = None,
     ) -> None:
+        """`settings` are `sam3roto.perf` values (PERFORMANCE 10); the explicit
+        arguments are the older way to set the same three and lose to `settings`."""
         self.adapter = adapter
         self.send = send
-        self.chunk_len = chunk_len
-        self.mask_threshold = mask_threshold  # PRF-R09, applied to the logits
-        self.store_logits = store_logits  # PRF-R08
+        base = {c.key: c.default for c in for_mode("roto") if c.key in ENGINE_KEYS}
+        base |= {
+            "chunk_len": chunk_len,
+            "mask_threshold": mask_threshold,
+            "store_logits": store_logits,
+        }
+        self.settings: dict[str, Any] = base  # current values, recorded with every job
+        for k, v in (settings or {}).items():
+            c = control(k)
+            if c.key in ENGINE_KEYS:
+                self.settings[c.key] = c.validate(v)
+        self.chunk_len = self.settings["chunk_len"]
+        self.mask_threshold = self.settings["mask_threshold"]  # PRF-R09, applied to the logits
+        self.store_logits = self.settings["store_logits"]  # PRF-R08
+        self.overlap = self.settings.get("chunk_overlap", OVERLAP)  # PRF-R03
+        self.oom_policy = self.settings["oom_policy"]  # PRF-R14
+        self.pending: dict[str, Any] = {}  # next_job values from engine.configure
+        self._pending_lock = threading.Lock()
         self.busy = False
         self.job: str | None = None
         self.cancelled: set[str] = set()
@@ -130,6 +168,97 @@ class Engine:
                 logits[r.obj] = r.logits
         return masks, scores, logits
 
+    # Performance settings (PERFORMANCE 10) ----------------------------------------
+
+    def capabilities(self) -> dict[str, Any]:
+        """engine.capabilities, with the reason each unusable setting is disabled."""
+        caps = self.adapter.capabilities()
+        have = set(caps.get("kernels", []))
+        caps["unavailable"] = {
+            c.key: why
+            for c in for_mode("roto")
+            if c.key in ENGINE_KEYS
+            and (why := unavailable(c, True if c.kind == "bool" else c.default, have))
+        }
+        return caps
+
+    def configure(self, p: P.Configure) -> dict[str, Any]:
+        """engine.configure (FR-PRF-05). `live` values apply now, `next_job` ones at the
+        start of the next request (never inside a running job), `restart` ones are
+        reported back: the app restarts the engine with them."""
+        applied: list[str] = []
+        restart: list[str] = []
+        rejected: dict[str, str] = {}
+        have = set(self.adapter.capabilities().get("kernels", []))
+        for name, value in p.settings.items():
+            try:
+                c = control(name)
+            except KeyError:
+                rejected[name] = "unknown setting"
+                continue
+            if c.key not in ENGINE_KEYS:
+                rejected[name] = f"not a Roto engine setting ({c.mode}, {c.worker})"
+                continue
+            if c.key in NOT_YET:
+                rejected[name] = NOT_YET[c.key]
+                continue
+            try:
+                v = c.validate(value)
+            except ValueError as e:
+                rejected[name] = str(e)
+                continue
+            if why := unavailable(c, v, have):
+                rejected[name] = why
+                continue
+            if c.apply == "restart":
+                if v != self.settings.get(c.key):
+                    restart.append(c.key)
+                continue
+            if c.apply == "live":
+                self.settings[c.key] = v  # vram_reserve_gb: the cap itself is set at start
+            else:
+                with self._pending_lock:
+                    self.pending[c.key] = v
+            applied.append(c.key)
+        return {"applied": applied, "needs_restart": restart, "rejected": rejected}
+
+    def apply_pending(self) -> None:
+        """Start of a worker request: take the `next_job` values engine.configure queued."""
+        with self._pending_lock:
+            pending, self.pending = self.pending, {}
+        if not pending:
+            return
+        self.settings |= pending
+        self.chunk_len = self.settings["chunk_len"]
+        self.mask_threshold = self.settings["mask_threshold"]
+        self.store_logits = self.settings["store_logits"]
+        self.overlap = self.settings["chunk_overlap"]
+        self.oom_policy = self.settings["oom_policy"]
+        if tracker := {k: v for k, v in pending.items() if k in ADAPTER_KEYS}:
+            self.adapter.configure(tracker)
+
+    def release_gpu(self) -> dict[str, Any]:
+        """engine.release_gpu (PRF-G02): free weights and CUDA cache between jobs."""
+        self.session_close()
+        try:
+            self.adapter.release()
+        except NotImplementedError as e:
+            return {"released": False, "reason": str(e)}
+        return {"released": True}
+
+    def _start_job(self, kind: str, params: dict[str, Any]) -> str:
+        """A job row with the full settings snapshot (FR-PRF-06), written before it runs."""
+        _, store, _ = self._need_session()
+        info = self.adapter.info()
+        versions = {
+            "app": __version__,
+            "model": str(info.get("model", "")),
+            "gpu": str(info.get("gpu", "")),
+        }
+        return store.start_job(
+            kind, {**params, "settings": snapshot("roto", self.settings, versions)}
+        )
+
     def _check_unlocked(self, obj: str) -> None:
         proj = self._reload_project()
         try:
@@ -170,6 +299,7 @@ class Engine:
         )
         assert mf is not None
         self.folder, self.project, self.mf = folder, proj, mf
+        self.settings["long_edge"] = proj.color.long_edge  # what the frames really use
         self.store = MaskStore(folder / "masks.sqlite")
         return {
             "frame_count": mf.count,
@@ -191,7 +321,7 @@ class Engine:
 
     def _write_prompt_mask(self, frame: int, r: MaskResult, kind: str) -> dict[str, Any]:
         _, store, _ = self._need_session()
-        job = store.start_job(kind, {"frame": frame, "obj": r.obj})
+        job = self._start_job(kind, {"frame": frame, "obj": r.obj})
         masks, scores, logits = self._outputs([r])
         versions = store.put_frame(frame, masks, "prompt", job, scores, logits)
         store.finish_job(job, "ok")
@@ -206,6 +336,7 @@ class Engine:
 
     def prompt_points(self, p: P.PromptPoints) -> dict[str, Any]:
         _, _, mf = self._need_session()
+        self.apply_pending()
         if len(p.points) != len(p.labels):
             raise RpcError("E_PARAMS", "points and labels differ in length")
         self._check_unlocked(p.obj)
@@ -217,6 +348,7 @@ class Engine:
 
     def prompt_box(self, p: P.PromptBox) -> dict[str, Any]:
         _, _, mf = self._need_session()
+        self.apply_pending()
         self._check_unlocked(p.obj)
         self._session_for(p.frame)
         x0, y0, x1, y1 = (v * mf.scale for v in p.box)
@@ -226,6 +358,7 @@ class Engine:
 
     def prompt_concept(self, p: P.PromptConcept) -> dict[str, Any]:
         _, store, _ = self._need_session()
+        self.apply_pending()
         proj = self._reload_project()
         self._session_for(p.frame)
         results = self.adapter.add_concept(self._idx(p.frame), p.text, p.score_threshold)
@@ -235,7 +368,7 @@ class Engine:
         nxt = max(nums, default=0) + 1
         n = 1
         added = []
-        job = store.start_job("prompt.concept", {"frame": p.frame, "text": p.text})
+        job = self._start_job("prompt.concept", {"frame": p.frame, "text": p.text})
         renamed = []
         for r in results:
             oid = f"obj_{nxt:04d}"
@@ -270,6 +403,7 @@ class Engine:
 
     def propagate(self, p: P.Propagate, reply: Callable[[Any], None]) -> None:
         _, store, mf = self._need_session()
+        self.apply_pending()
         proj = self._reload_project()
         first, last = mf.first, mf.first + mf.count - 1
         in_f = max(first, p.in_frame if p.in_frame is not None else first)
@@ -279,7 +413,7 @@ class Engine:
         locked = {o.id for o in proj.objects if o.locked}
         objs = [o for o in (p.objs or [o.id for o in proj.objects]) if o not in locked]
         objs = [o for o in objs if store.get(o, p.start) is not None]
-        job = store.start_job("propagate", p.model_dump())
+        job = self._start_job("propagate", p.model_dump())
         self.job = job
         reply({"job": job})
         legs = []
@@ -337,14 +471,16 @@ class Engine:
         retried = False
         while True:
             try:
-                for ws, we in plan_windows(seed, leg_end, self.chunk_len):
+                for ws, we in plan_windows(seed, leg_end, self.chunk_len, self.overlap):
                     seed = self._run_window(job, ws, we, live, stop, anchors, concepts, progress)
                 return
             except AdapterOOM:
                 self.adapter.close()
                 self.session = None
                 self.seeded.clear()
-                if retried or self.chunk_len // 2 <= 10:
+                # PRF-R14: halve once ("halve then split" splits objects into more
+                # groups with M3; until then it halves too), or fail at once.
+                if retried or self.oom_policy == "fail_fast" or self.chunk_len // 2 <= self.overlap:
                     raise RpcError("E_OOM", "out of GPU memory after retry") from None
                 retried = True
                 self.chunk_len //= 2
@@ -499,6 +635,10 @@ def serve(channel: Channel, engine: Engine) -> None:
                 elif method == "cancel":
                     engine.cancelled.add(params.job)  # type: ignore[attr-defined]
                     reply_ok(rid, {})
+                elif method == "engine.capabilities":
+                    reply_ok(rid, engine.capabilities())
+                elif method == "engine.configure":
+                    reply_ok(rid, engine.configure(params))  # type: ignore[arg-type]
                 elif method == "engine.shutdown":
                     if engine.job:
                         engine.cancelled.add(engine.job)
@@ -526,5 +666,6 @@ def dispatch(engine: Engine, method: str, params: BaseModel) -> Any:
         "prompt.concept": engine.prompt_concept,
         "object.remove": engine.object_remove,
         "session.close": lambda _: engine.session_close(),
+        "engine.release_gpu": lambda _: engine.release_gpu(),
     }
     return handlers[method](params)

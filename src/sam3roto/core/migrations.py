@@ -4,12 +4,32 @@ Each entry upgrades a dict from version N to N + 1. Projects open in newer versi
 through migrations, never the reverse.
 """
 
+import copy
 from collections.abc import Callable
 from typing import Any
 
 from sam3roto.core.project import SCHEMA_VERSION
 
-MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {}
+
+def _v1_to_v2(d: dict[str, Any]) -> dict[str, Any]:
+    """v1.1 (PRD 8, PRD_3D 8): 3D Object mode, plate kinds, performance presets.
+
+    The defaults are written out here, not read from the dataclasses, so a later change of
+    a default never changes what an old project opens as.
+    """
+    d = copy.deepcopy(d)
+    plate = d["plate"]
+    # Schema 1 wrote `colorspace` but nothing read it; the value moves to its v2 name.
+    plate["source_colorspace"] = plate.pop("colorspace", "lin_srgb")
+    plate["kind"] = "exr_sequence"
+    d["mode"] = "roto"
+    d["performance"] = {m: {"preset": "balanced", "overrides": {}} for m in ("roto", "3d")}
+    d["reconstructions"] = []
+    d["schema_version"] = 2
+    return d
+
+
+MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {1: _v1_to_v2}
 
 
 def migrate(d: dict[str, Any]) -> dict[str, Any]:

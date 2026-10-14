@@ -267,13 +267,14 @@ Project format `schema_version` 2 (migration from 1, fixture, working agreement 
   "performance": {"roto": {"preset": "balanced", "overrides": {}}, "3d": {"preset": "balanced", "overrides": {}}},
   "reconstructions": [
     {"id": "rec_0001", "name": "statue_1", "obj": "obj_0002", "views": [1012, 1040, 1077],
-     "active_version": 3, "export": {"scale_cm": {"axis": "height", "value": 180.0}, "pivot": "bottom_center"}}
+     "view_mode": "multi", "active_version": 3, "export": {"scale_cm": {"axis": "height", "value": 180.0}, "pivot": "bottom_center"}}
   ]
 }
 ```
 
 - `mode`: last workspace used (`roto` or `3d`), UI state only.
 - `plate.kind`: `exr_sequence`, `image_sequence`, `movie`. `source_colorspace`: `lin_srgb` (PRD 6 path) or `srgb_display` (resize only).
+- `view_mode`: `multi` or `single` per reconstruction (FR-3D-RC-08). `export` holds FR-3D-EX-05: `scale_cm` is null until the artist sets a known dimension (axis `height`, `width` or `depth`); `pivot` is `bottom_center`, `center` or `origin`.
 - Migration 1 to 2 sets `kind` = `exr_sequence`, `source_colorspace` = `lin_srgb`, empty `reconstructions`, default `performance`.
 
 Folder additions:

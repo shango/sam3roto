@@ -12,6 +12,7 @@ import json
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
@@ -44,9 +45,29 @@ class FakeSamAdapter:
         self.group: dict[str, str | None] = {}  # object -> concept text (None: clicked)
         self.passes_run: list[list[str]] = []  # test hook: objs of each propagate call
         self._gt: np.ndarray | None = None
+        self.settings: dict[str, Any] = {}  # test hook: what engine.configure applied
+        self.released = 0
 
     def info(self) -> dict[str, object]:
         return {"model": "fake", "gpu": "none", "vram_used": 0, "vram_total": 0}
+
+    def capabilities(self) -> dict[str, Any]:
+        return {
+            "gpu": "fake",
+            "compute_capability": "",
+            "vram_total_gb": 0.0,
+            "torch": "",
+            "cuda": "",
+            "kernels": [],
+            "precisions": ["float32"],
+            "compile_available": False,
+        }
+
+    def configure(self, settings: dict[str, Any]) -> None:
+        self.settings.update(settings)
+
+    def release(self) -> None:
+        self.released += 1
 
     def open(self, frames_dir: Path, frame_count: int) -> None:
         if self.oom_over is not None and frame_count > self.oom_over:

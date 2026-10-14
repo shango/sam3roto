@@ -8,7 +8,7 @@ SAM integer object IDs are the adapter's business; the engine uses app IDs (`obj
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 import numpy as np
 
@@ -71,6 +71,20 @@ class SamAdapter(Protocol):
         ...
 
     def remove_object(self, obj: str) -> None: ...
+
+    def capabilities(self) -> dict[str, Any]:
+        """PERFORMANCE 10: GPU, versions, kernels; `kernels` names capabilities the
+        schema gates on (FR-PRF-03). Must not wait for the model to load."""
+        ...
+
+    def configure(self, settings: dict[str, Any]) -> None:
+        """Apply `next_job` tracker settings (schema keys) before the next request."""
+        ...
+
+    def release(self) -> None:
+        """Free weights and CUDA cache (PRF-G02 arbiter). NotImplementedError if the
+        adapter cannot yet do it without stopping the engine."""
+        ...
 
     def close(self) -> None: ...
 

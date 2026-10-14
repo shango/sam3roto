@@ -32,7 +32,7 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -70,7 +70,8 @@ def sha256(path: Path) -> str:
 @dataclass(frozen=True)
 class Sam31Settings:
     """Engine-side SAM 3.1 settings. Defaults are the PERFORMANCE 6.1 Balanced values;
-    `sam3roto.perf` (A13) will fill these through `engine.configure`."""
+    `from_perf` fills them from `sam3roto.perf` settings at engine start, and
+    `Sam31Adapter.configure` updates the `next_job` ones."""
 
     weights: Path | None = None  # default %LOCALAPPDATA%\SAM3Roto\models
     verify_sha: bool = True
@@ -83,6 +84,32 @@ class Sam31Settings:
     max_num_objects: int = 16  # PRF-R04
     multiplex_count: int = 16  # PRF-R05
     warm_up: bool = True  # decision 0006 item 8
+
+    @classmethod
+    def from_perf(cls, settings: Mapping[str, Any]) -> "Sam31Settings":
+        """From `sam3roto.perf` keys; keys it does not use are ignored."""
+        known = {k: settings[k] for k in _PERF_KEYS if k in settings}
+        return cls(**{_PERF_KEYS[k]: v for k, v in known.items()})
+
+
+# sam3roto.perf key -> Sam31Settings field. The first five are `next_job` (configure).
+_PERF_KEYS = {
+    "detector_batch": "det_batch",
+    "concept_threshold": "score_threshold_detection",
+    "new_object_threshold": "new_det_thresh",
+    "recondition_every": "recondition_every_nth_frame",
+    "hotstart_delay": "hotstart_delay",
+    "max_objects": "max_num_objects",
+    "multiplex_count": "multiplex_count",
+    "vram_reserve_gb": "vram_reserve_gb",
+}
+_NEXT_JOB = (
+    "detector_batch",
+    "concept_threshold",
+    "new_object_threshold",
+    "recondition_every",
+    "hotstart_delay",
+)
 
 
 @dataclass
@@ -295,6 +322,38 @@ class Sam31Adapter:
 
     def _req(self, **r: Any) -> dict[str, Any]:
         return self.predictor.handle_request(r)
+
+    def capabilities(self) -> dict[str, Any]:
+        """PERFORMANCE 10. Reads the device, never waits for the model load. The driver
+        version is not available through torch; B5a adds it."""
+        import importlib.util
+
+        import torch
+
+        props = torch.cuda.get_device_properties(0)
+        triton = importlib.util.find_spec("triton") is not None
+        return {
+            "gpu": props.name,
+            "compute_capability": f"{props.major}.{props.minor}",
+            "vram_total_gb": round(props.total_memory / 2**30, 2),
+            "torch": torch.__version__,
+            "cuda": torch.version.cuda or "",
+            "kernels": ["triton"] if triton else [],  # no FA3: it needs sm_90
+            "precisions": ["bfloat16", "float16", "float32"],
+            "compile_available": triton,
+        }
+
+    def configure(self, settings: dict[str, Any]) -> None:
+        for key in _NEXT_JOB:
+            if key in settings:
+                setattr(self.s, _PERF_KEYS[key], settings[key])
+        self._ready()  # applied after the load, never halfway through it
+        self._configure_detector()
+
+    def release(self) -> None:
+        raise NotImplementedError(
+            "releasing the GPU inside a running engine comes with the arbiter (B5a)"
+        )
 
     def info(self) -> dict[str, object]:
         out: dict[str, object] = {"model": MODEL_NAME, "gpu": self.gpu}

@@ -1,0 +1,94 @@
+{
+  "schema_version": 2,
+  "app_version": "0.1.0",
+  "mode": "roto",
+  "model": {
+    "name": "sam3.1",
+    "weights_sha256": "0567debeec80ba4ac6369540c6c248025283cb3ff2b92827509e57e2b3541cb6"
+  },
+  "plate": {
+    "pattern": "D:/shots/sh010/plate/sh010_plate.####.exr",
+    "first": 1001,
+    "last": 1120,
+    "width": 2048,
+    "height": 1152,
+    "pixel_aspect": 1.0,
+    "data_window": [
+      0,
+      0,
+      2047,
+      1151
+    ],
+    "display_window": [
+      0,
+      0,
+      2047,
+      1151
+    ],
+    "rgb_source": "R,G,B",
+    "kind": "exr_sequence",
+    "source_colorspace": "lin_srgb",
+    "hold_missing": false,
+    "fps": 24.0
+  },
+  "color": {
+    "w": 0.9,
+    "ev": 0.0,
+    "knee": 0.8,
+    "gain": 1.73,
+    "long_edge": 2048
+  },
+  "performance": {
+    "roto": {
+      "preset": "balanced",
+      "overrides": {}
+    },
+    "3d": {
+      "preset": "balanced",
+      "overrides": {}
+    }
+  },
+  "objects": [
+    {
+      "id": "obj_0001",
+      "name": "car_1",
+      "color": "#E69F00",
+      "visible": true,
+      "locked": false,
+      "holdouts": [
+        "obj_0002"
+      ],
+      "key_frame": 1001,
+      "rekey_frames": [
+        1060
+      ],
+      "spline": {
+        "max_points": 24,
+        "fit_tol": 1.0,
+        "key_tol": 0.5,
+        "smoothing": true
+      }
+    },
+    {
+      "id": "obj_0002",
+      "name": "tree_1",
+      "color": "#56B4E9",
+      "visible": false,
+      "locked": false,
+      "holdouts": [],
+      "key_frame": null,
+      "rekey_frames": [],
+      "spline": {
+        "max_points": 32,
+        "fit_tol": 1.0,
+        "key_tol": 0.5,
+        "smoothing": true
+      }
+    }
+  ],
+  "layer_order": [
+    "obj_0002",
+    "obj_0001"
+  ],
+  "reconstructions": []
+}
