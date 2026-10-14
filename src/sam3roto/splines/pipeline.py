@@ -15,6 +15,7 @@ from sam3roto.splines.fit import FitSettings, contour_from_mask, fit_shape
 from sam3roto.splines.metrics import fit_iou, key_density, tangential_slide
 from sam3roto.splines.rekey import track_with_rekeys
 from sam3roto.splines.smooth import reduce_keys, smooth
+from sam3roto.splines.temporal import temporal_smooth
 from sam3roto.splines.track import TrackSettings
 
 Flows = Callable[[int, int], np.ndarray]
@@ -28,6 +29,9 @@ class SplineJobSettings:
     fit_tol: float = 1.0
     key_tol: float = 0.5
     smoothing: bool = True
+    # Stage 1 step 4: flow-compensated mean of the soft masks within this many frames each
+    # side (decision 0008 approval 2); 0 is off.
+    temporal_radius: int = 0
     track: TrackSettings = field(default_factory=TrackSettings)
 
 
@@ -66,6 +70,9 @@ def solve_object(
     st = settings or SplineJobSettings()
     fit = FitSettings(max_points=st.max_points, fit_tol=st.fit_tol)
     min_area = max(16, int(0.0002 * (frame_area or masks[0].size)))
+    raw = masks  # fit IoU is measured against the masks as given, never the smoothed ones
+    if st.temporal_radius > 0:
+        masks = temporal_smooth(masks, flows, st.temporal_radius)
     tracks = track_regions(masks, flows, min_area)
     tracks.sort(key=lambda t: (t.mode != "add", t.first))
     out: list[SolvedShape] = []
@@ -90,6 +97,8 @@ def solve_object(
         res = track_with_rekeys(key_shape, k_idx, rk, sub, sub_flows, fit, st.track)
         shapes = smooth(res.shapes, skip={0, k_idx, *rk}) if st.smoothing else res.shapes
         kept = reduce_keys(shapes, st.key_tol, keep=rk)
+        if raw is not masks:
+            sub = [_region_soft(raw[t], tr.masks[t], tr.mode) for t in range(lo, hi + 1)]
         ious = np.array([fit_iou(s, m) for s, m in zip(shapes, sub, strict=True)])
         slide = tangential_slide(shapes[:, :, :2], res.predictions)
         out.append(

@@ -38,6 +38,11 @@ class TrackSettings:
     # objects where interior flow under-reads the motion.
     silhouette_prior: bool = True
     silhouette_iou: tuple[float, float] = (0.95, 0.98)
+    # Handle carry: each segment keeps the previous frame's handles (moved with its anchors)
+    # unless refitting them to this frame's contour fits better by more than this mean
+    # distance in px. Handles then stop following SAM's sub-pixel edge noise, which otherwise
+    # keeps a key on every frame. 0 refits every frame.
+    handle_carry_px: float = 0.0
     refit_px: float = 2.5  # drift guard: mean contour distance
     refit_frames: int = 3
     min_iou: float = 0.92
@@ -333,18 +338,29 @@ class HandleModel:
     the curve stays G1, and lengths are re-solved for those directions.
     """
 
-    def __init__(self, key: np.ndarray) -> None:
-        pts = key[:, :2]
+    def __init__(self, key: np.ndarray, carry_px: float = 0.0) -> None:
+        self.key = key
+        self.carry_px = carry_px
+        self._relative(key)
+        cos = -np.einsum("ij,ij->i", self.in_dir, self.out_dir)
+        self.smooth = cos > 0.995  # in and out handles collinear at the key frame
+
+    def _relative(self, shape: np.ndarray) -> None:
+        """Handle directions relative to the neighbour chord and lengths relative to the
+        segment, the state that moves handles with their anchors."""
+        pts = shape[:, :2]
         ang = _local_frames(pts)
-        self.in_dir = _rotate(key[:, 2:4] - pts, -ang)
-        self.out_dir = _rotate(key[:, 4:6] - pts, -ang)
+        self.in_dir = _rotate(shape[:, 2:4] - pts, -ang)
+        self.out_dir = _rotate(shape[:, 4:6] - pts, -ang)
         chord = np.linalg.norm(np.roll(pts, -1, axis=0) - pts, axis=1) + 1e-9
         self.out_ratio = np.linalg.norm(self.out_dir, axis=1) / chord
         self.in_ratio = np.linalg.norm(self.in_dir, axis=1) / np.roll(chord, 1)
         self.in_dir /= np.linalg.norm(self.in_dir, axis=1, keepdims=True) + 1e-12
         self.out_dir /= np.linalg.norm(self.out_dir, axis=1, keepdims=True) + 1e-12
-        cos = -np.einsum("ij,ij->i", self.in_dir, self.out_dir)
-        self.smooth = cos > 0.995  # in and out handles collinear at the key frame
+
+    def restart(self) -> None:
+        """Carry from the key frame again (each tracking direction starts there)."""
+        self._relative(self.key)
 
     def handles(self, pts: np.ndarray, contour: np.ndarray | None) -> np.ndarray:
         n = len(pts)
@@ -352,6 +368,7 @@ class HandleModel:
         chord = np.linalg.norm(np.roll(pts, -1, axis=0) - pts, axis=1)
         v_out = _rotate(self.out_dir, ang) * (self.out_ratio * chord)[:, None]
         v_in = _rotate(self.in_dir, ang) * (self.in_ratio * np.roll(chord, 1))[:, None]
+        carried = (v_out.copy(), v_in.copy())
         runs = _contour_runs(pts, contour)
         if runs is not None:
             for i, run in enumerate(runs):
@@ -372,11 +389,65 @@ class HandleModel:
                 b0 = float(np.linalg.norm(v_in[j]))
                 a, b = _solve_lengths(pts[i], pts[j], d_out[i], d_in[j], run, a0, b0)
                 v_out[i], v_in[j] = d_out[i] * a, d_in[j] * b
+            if self.carry_px > 0:
+                v_out, v_in = self._carry(pts, runs, carried, (v_out, v_in))
         out = np.empty((n, 6))
         out[:, :2] = pts
         out[:, 2:4] = pts + v_in
         out[:, 4:6] = pts + v_out
+        if self.carry_px > 0:
+            self._relative(out)
         return out
+
+    def _carry(
+        self,
+        pts: np.ndarray,
+        runs: list[np.ndarray],
+        carried: tuple[np.ndarray, np.ndarray],
+        refit: tuple[np.ndarray, np.ndarray],
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Per segment, the carried handles unless the refit is better by `carry_px`. A
+        smooth anchor between a carried and a refit segment keeps the carried tangent, and
+        the refit segment's lengths are solved again for it, so the curve stays G1."""
+        n = len(pts)
+        (c_out, c_in), (r_out, r_in) = carried, refit
+        keep = np.array(
+            [
+                _segment_error(pts[i], c_out[i], c_in[(i + 1) % n], pts[(i + 1) % n], run)
+                <= _segment_error(pts[i], r_out[i], r_in[(i + 1) % n], pts[(i + 1) % n], run)
+                + self.carry_px
+                for i, run in enumerate(runs)
+            ]
+        )
+        v_out, v_in = r_out.copy(), r_in.copy()
+        for i in np.flatnonzero(keep):
+            j = (i + 1) % n
+            v_out[i], v_in[j] = c_out[i], c_in[j]
+        for i in np.flatnonzero(~keep):
+            j = (i + 1) % n
+            d_out, d_in = _unit(v_out[i]), _unit(v_in[j])
+            mixed = False
+            if self.smooth[i] and keep[i - 1]:  # anchor i: incoming segment carried
+                d_out, mixed = -_unit(c_in[i]), True
+            if self.smooth[j] and keep[j]:  # anchor j: outgoing segment carried
+                d_in, mixed = -_unit(c_out[j]), True
+            if mixed:
+                a0, b0 = float(np.linalg.norm(v_out[i])), float(np.linalg.norm(v_in[j]))
+                a, b = _solve_lengths(pts[i], pts[j], d_out, d_in, runs[i], a0, b0)
+                v_out[i], v_in[j] = d_out * a, d_in * b
+        return v_out, v_in
+
+
+def _unit(v: np.ndarray) -> np.ndarray:
+    return v / (np.linalg.norm(v) + 1e-12)
+
+
+def _segment_error(
+    p0: np.ndarray, v_out: np.ndarray, v_in: np.ndarray, p3: np.ndarray, run: np.ndarray
+) -> float:
+    """Mean distance from the contour run to one cubic segment (densely sampled)."""
+    poly = cubic(np.array([p0, p0 + v_out, p3 + v_in, p3]), np.linspace(0.0, 1.0, 48))
+    return float(np.linalg.norm(run[:, None] - poly[None], axis=2).min(axis=1).mean())
 
 
 def _contour_runs(pts: np.ndarray, contour: np.ndarray | None) -> list[np.ndarray] | None:
@@ -460,12 +531,13 @@ def track(
     preds = np.zeros((t_count, n, 2))
     shapes[key] = key_shape
     preds[key] = key_shape[:, :2]
-    hm = HandleModel(key_shape)
+    hm = HandleModel(key_shape, st.handle_carry_px)
     key_pts = key_shape[:, :2]
     rest0 = np.linalg.norm(np.roll(key_pts, -1, axis=0) - key_pts, axis=1)
     perim0 = rest0.sum()
     sds: dict[int, DistanceField] = {}
     for direction in (1, -1):
+        hm.restart()
         prev: np.ndarray | None = None
         cur = key_pts
         t = key
