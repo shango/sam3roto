@@ -1,4 +1,5 @@
-"""Shot export (PRD 10): Cryptomatte and per-object alpha sequences plus `export_manifest.json`.
+"""Shot export (PRD 10): Cryptomatte and per-object alpha sequences, the `.rbj` spline file
+and `export_manifest.json`.
 
 Reads the current mask (or spline) versions, applies holdouts and layer order, and writes to
 `<project>/exports/` unless another folder is given.
@@ -14,6 +15,7 @@ import numpy as np
 
 from sam3roto.core.atomic import write_json_atomic
 from sam3roto.core.project import Project
+from sam3roto.export import rbj
 from sam3roto.export.alpha import write_alpha
 from sam3roto.export.cryptomatte import LAYER, apply_holdouts, resolve_layers, write_frame
 from sam3roto.io.exr import Window
@@ -25,7 +27,8 @@ from sam3roto.splines.smooth import interpolate_keys
 from sam3roto.store import logits
 from sam3roto.store.masks import MaskStore
 
-EXPORT_MANIFEST_VERSION = 1
+# 2 (A10): `files.rbj`. Written for traceability only, never read back, so no migration.
+EXPORT_MANIFEST_VERSION = 2
 MANIFEST_NAME = "export_manifest.json"
 
 # PRD 10.1 coverage sources: (a) sigmoid of the upsampled logits (default; a frame stored
@@ -46,6 +49,9 @@ class ExportSettings:
     # FR-EXP-07 tokens: {shot}, {layer}, {object}, {frame}.
     crypto_template: str = "{shot}_{layer}.{frame:04d}.exr"
     alpha_template: str = "{shot}_{object}.{frame:04d}.exr"
+    # PRD 10.3: all objects with solved splines in one file; skipped when none has splines.
+    rbj: bool = True
+    rbj_template: str = "{shot}.rbj"
 
 
 def _windows(proj: Project) -> tuple[Window, Window]:
@@ -106,7 +112,8 @@ def export_shot(
         versions = store.current_versions(names)
         splines = {o: _SplineCoverage(folder, o) for o in names} if st.coverage == "splines" else {}
         total = last - first + 1
-        for i, f in enumerate(range(first, last + 1)):
+        frames = range(first, last + 1) if st.crypto or st.alpha else range(0)
+        for i, f in enumerate(frames):
             if cancelled and cancelled():
                 raise InterruptedError
             cov: dict[str, np.ndarray] = {}
@@ -148,6 +155,10 @@ def export_shot(
         if c.gain is not None
         else None
     )
+    rbj_name = None
+    if st.rbj and any((folder / "splines" / f"{o}.json").exists() for o in names):
+        rbj_name = st.rbj_template.format(shot=shot)
+        rbj.write(folder, out / rbj_name, first, last)
     manifest: dict[str, Any] = {
         "export_manifest_version": EXPORT_MANIFEST_VERSION,
         "created": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -163,6 +174,7 @@ def export_shot(
         "files": {
             "cryptomatte": st.crypto_template if st.crypto else None,
             "alpha": st.alpha_template if st.alpha else None,
+            "rbj": rbj_name,
         },
         "objects": [
             {
@@ -178,6 +190,7 @@ def export_shot(
             for o in proj.objects
         ],
     }
+    out.mkdir(parents=True, exist_ok=True)
     path = out / MANIFEST_NAME
     write_json_atomic(path, manifest)
     return path

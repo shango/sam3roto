@@ -10,6 +10,8 @@ Last updated: 2026-10-14, session 11 (in progress). **`main`** holds everything 
 3. Engine fix for click-object restarts (other objects' masks as negative clicks at restarts; CLI propagation in the prompting process) **approved, build after A10**: decision 0010.
 4. Decision 0009's nine questions deferred to B3a (ask again before B3a starts).
 
+**A10 progress (branch `m6-host-importers`, pushed):** part 1 done: `.rbj` writer `sam3roto.export.rbj`, `schemas/rbj_v1.schema.json` (force-included into the wheel as `sam3roto/schemas/`, checked), validation, golden `tests/fixtures/rbj_v1/sh010.rbj`, `export_shot` writes `{shot}.rbj` (manifest version 2, `files.rbj`), CLI `--no-rbj`, `jsonschema` added. Part 2 next: Nuke importer `hosts/nuke/sam3roto_nuke` and Silhouette action `hosts/silhouette/sam3roto_sfx` (stdlib only, conversion math CPU-tested; `nuke` and `silhouette` round-trip tests skip here: neither host is installed). A research agent gathered the rotobot-nuke / Tokgan / Silhouette API facts in session 11; if that is lost, redo it before writing host code. Open question for the owner: does a RotoBridge `.rbj` spec exist (PRD 16)?
+
 **Session 11 plan:** (a) done: defaults, PRD 9, gate change, docs; merged to `main`. (b) A10 (`.rbj` writer, schema, importers) on a new branch from `main`. (c) Then decision 0010 on the GPU box. Branch state: see "Where things are".
 
 Read in this order: this file, `docs/BUILD_PLAN.md` (status table and handoff log), `docs/decisions/0007-sam31-object-groups-and-box-prompts.md`, `docs/sam3_api_notes.md` ("How the adapter drives SAM 3.1"), `docs/decisions/0002-spline-flow-prediction.md` (B4 revisits it), then PRD 9 and 14.

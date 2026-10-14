@@ -210,7 +210,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     s.add_argument("--fake-gt", type=Path)
     s.add_argument("--fake-delay", type=float, default=0.0)
-    e = sub.add_parser("export", help="write Cryptomatte and alpha EXRs (PRD 10)")
+    e = sub.add_parser("export", help="write Cryptomatte and alpha EXRs and the .rbj (PRD 10)")
     e.add_argument("project", type=Path)
     e.add_argument("--out", type=Path, help="default <project>/exports")
     e.add_argument("--coverage", choices=("logits", "mask", "splines"), default="logits")
@@ -218,6 +218,7 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--last", type=int)
     e.add_argument("--no-crypto", action="store_true")
     e.add_argument("--no-alpha", action="store_true")
+    e.add_argument("--no-rbj", action="store_true", help="skip the .rbj spline file")
     a = ap.parse_args(argv)
     if a.cmd == "new":
         if a.project.suffix != PROJECT_EXT:
@@ -235,6 +236,7 @@ def main(argv: list[str] | None = None) -> int:
         st = ExportSettings(
             crypto=not a.no_crypto,
             alpha=not a.no_alpha,
+            rbj=not a.no_rbj,
             coverage=a.coverage,
             first=a.first,
             last=a.last,

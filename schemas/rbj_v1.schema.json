@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sam3roto.internal/schemas/rbj_v1.schema.json",
+  "title": "SAM 3 Roto spline file (.rbj) version 1",
+  "description": "PRD 10.3. All objects of one export. Plate pixels, origin top-left, y down. Each point is [x, y, in_x, in_y, out_x, out_y] with absolute handle positions. Rules JSON Schema cannot express (key point counts equal point_count, key frames inside the shape's range and increasing, unique ids) are checked by sam3roto.export.rbj.validate.",
+  "type": "object",
+  "required": ["rbj_version", "source", "plate", "coords", "layers"],
+  "additionalProperties": false,
+  "properties": {
+    "rbj_version": {"const": 1},
+    "source": {
+      "type": "object",
+      "required": ["app", "app_version", "model"],
+      "additionalProperties": false,
+      "properties": {
+        "app": {"const": "sam3roto"},
+        "app_version": {"type": "string", "minLength": 1},
+        "model": {"type": "string", "minLength": 1}
+      }
+    },
+    "plate": {
+      "type": "object",
+      "required": ["width", "height", "pixel_aspect", "first", "last", "fps"],
+      "additionalProperties": false,
+      "properties": {
+        "width": {"type": "integer", "minimum": 1},
+        "height": {"type": "integer", "minimum": 1},
+        "pixel_aspect": {"type": "number", "exclusiveMinimum": 0},
+        "first": {"type": "integer"},
+        "last": {"type": "integer"},
+        "fps": {"type": "number", "exclusiveMinimum": 0}
+      }
+    },
+    "coords": {"const": "pixels_top_left_y_down"},
+    "layers": {"type": "array", "items": {"$ref": "#/$defs/layer"}}
+  },
+  "$defs": {
+    "layer": {
+      "type": "object",
+      "required": ["id", "name", "color", "order", "shapes"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^obj_[0-9]{4,}$"},
+        "name": {"type": "string", "minLength": 1},
+        "color": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
+        "order": {"type": "integer", "minimum": 1},
+        "shapes": {"type": "array", "items": {"$ref": "#/$defs/shape"}}
+      }
+    },
+    "shape": {
+      "type": "object",
+      "required": ["id", "kind", "closed", "mode", "point_count", "first", "last", "keys"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "kind": {"const": "bezier"},
+        "closed": {"const": true},
+        "mode": {"enum": ["add", "subtract"]},
+        "point_count": {"type": "integer", "minimum": 2},
+        "first": {"type": "integer"},
+        "last": {"type": "integer"},
+        "keys": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/key"}}
+      }
+    },
+    "key": {
+      "type": "object",
+      "required": ["frame", "points"],
+      "additionalProperties": false,
+      "properties": {
+        "frame": {"type": "integer"},
+        "points": {"type": "array", "minItems": 2, "items": {"$ref": "#/$defs/point"}}
+      }
+    },
+    "point": {
+      "type": "array",
+      "minItems": 6,
+      "maxItems": 6,
+      "items": {"type": "number"}
+    }
+  }
+}
