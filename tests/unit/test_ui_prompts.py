@@ -173,7 +173,7 @@ def test_propagate_cancel_and_undo(
     QTest.keyClick(win, Qt.Key.Key_Escape)
     _settle(win, wait_until)
     assert win.last_message.startswith("Cancelled after")
-    assert win.undo.count() == 2 and win.undo.undoText() == "Propagate forward"
+    assert win.undo.count() == 2 and win.undo.undoText() == "Track forward"
     store = MaskStore.reader(ui_project / "masks.sqlite")
     assert store is not None
     done = store.frames(OBJ)

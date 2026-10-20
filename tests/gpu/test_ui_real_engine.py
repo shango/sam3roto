@@ -113,7 +113,7 @@ def test_artist_cuts_out_the_person_with_a_correction(
     tracked = {f: _mask(project, f) for f in range(1001, 1031)}
     stalls.skip()
     assert all(r is not None and r.mask.sum() > 100_000 for r in tracked.values())
-    assert win.undo.count() == 4 and win.undo.undoText() == "Propagate forward"
+    assert win.undo.count() == 4 and win.undo.undoText() == "Track forward"
 
     # A correction on a propagated frame, seeded from the mask on screen (decision 0012
     # item 3; a click from SAM's memory alone starts from nothing, plates/m2/s15).

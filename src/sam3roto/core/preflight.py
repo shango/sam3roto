@@ -109,7 +109,8 @@ def gpu_checks(run: Run = run_command) -> list[Check]:
 
 CUDA_FIX = (
     "Restart the computer after a driver update. If CUDA still fails, reinstall SAM 3 Roto "
-    "and send the message above to the pipeline team."
+    "and send the message above to the pipeline team. In a development checkout, run "
+    "uv sync --extra engine."
 )
 
 

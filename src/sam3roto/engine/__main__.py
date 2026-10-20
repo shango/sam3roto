@@ -16,7 +16,9 @@ def make_adapter(a: argparse.Namespace, settings: dict[str, Any] | None = None) 
     if a.adapter == "fake":
         from sam3roto.engine.fake import FakeSamAdapter
 
-        return FakeSamAdapter(a.fake_gt, a.fake_delay, a.fake_oom_over)
+        return FakeSamAdapter(
+            a.fake_gt, a.fake_delay, a.fake_oom_over, a.fake_load_s, a.fake_load_error
+        )
     from sam3roto.engine.sam3_adapter import Sam31Adapter, Sam31Settings
 
     return Sam31Adapter(Sam31Settings.from_perf(settings or {}))
@@ -38,6 +40,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fake-gt", type=Path, help="gt.npz from tools/make_synthetic.py")
     ap.add_argument("--fake-delay", type=float, default=0.0, help="seconds per frame")
     ap.add_argument("--fake-oom-over", type=int, help="simulate OOM above this window size")
+    ap.add_argument("--fake-load-s", type=float, default=0.0, help="model load time, s")
+    ap.add_argument("--fake-load-error", help="the model never loads, with this error")
     a = ap.parse_args(argv)
     if a.preflight:
         from sam3roto.engine.preflight import report

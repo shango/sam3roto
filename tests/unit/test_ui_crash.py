@@ -31,7 +31,7 @@ def test_lost_engine_restarts_and_keeps_masks_and_the_cut_off_job(
     wait_until(lambda: win.session is not None and not win.banner.isVisible())
     assert win.last_message.startswith("The engine was restarted")
     # The cut-off propagation is one undo step; its finished frames were kept (NFR-08).
-    assert win.undo.count() == 2 and win.undo.undoText() == "Propagate forward"
+    assert win.undo.count() == 2 and win.undo.undoText() == "Track forward"
     store = MaskStore.reader(ui_project / "masks.sqlite")
     assert store is not None
     kept = store.frames(OBJ)

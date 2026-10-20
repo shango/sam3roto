@@ -33,6 +33,8 @@ def report(adapter: str) -> dict[str, Any]:
             out["error"] = "the sam3 package is not installed in the engine runtime"
             return out
         out["cuda"] = True
+    except ImportError as e:
+        out["error"] = f"PyTorch or SAM 3 is missing from the engine runtime ({e})"
     except Exception as e:  # reported to the panel, never raised
         out["error"] = f"{type(e).__name__}: {e}"
     return out

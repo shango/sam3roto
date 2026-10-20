@@ -29,7 +29,8 @@ def test_main_window_has_the_prd_regions(qapp: QApplication) -> None:
     assert docks == {"objects_dock", "properties_dock", "timeline_dock"}
     assert [a.data() for a in win.tools.actions()] == list(TOOLS)
     assert [win.tabs.tabText(i) for i in range(win.tabs.count())] == list(TABS)
-    assert win.centralWidget() is win.viewer
+    central = win.centralWidget()  # the next-step guide (FR-APP-07) above the viewer
+    assert win.viewer.parent() is central and win.guide.parent() is central
     assert win.engine_state.text() == "Engine: not running"
     assert not win.propagate_btn.isEnabled()  # nothing to propagate before a session
     win.close()

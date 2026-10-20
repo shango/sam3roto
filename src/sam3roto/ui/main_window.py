@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QToolBar,
     QToolButton,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -61,6 +62,7 @@ from sam3roto.ui import view_state
 from sam3roto.ui.bridge import Done, EngineBridge
 from sam3roto.ui.color_tab import ColorEdit, ColorTab
 from sam3roto.ui.frames import MODEL, PLATE, FrameLoader
+from sam3roto.ui.guide import GuideBar, GuideState, next_step
 from sam3roto.ui.new_project import NewProjectDialog
 from sam3roto.ui.objects import ObjectList
 from sam3roto.ui.overlays import MaskOverlays
@@ -88,7 +90,7 @@ TABS = ("Object", "Color", "Shot info", "Stability report", "Performance")
 PREFETCH = 8  # frames loaded ahead of the playhead
 AUTOSAVE_MS = 60_000  # PRD 12: every 60 s while dirty, besides after every command
 CLICKS = ("pos_click", "neg_click")
-DIRECTIONS = {"fwd": "Propagate forward", "bwd": "Propagate backward", "both": "Propagate both"}
+DIRECTIONS = {"fwd": "Track forward", "bwd": "Track backward", "both": "Track both ways"}
 STARTING = "starting"  # self.job while a propagate request waits for its job id
 BANNER = "#7a4a00"  # engine-stopped banner (FR-APP-02)
 RESTART_QUIET_S = 30.0  # an engine lost again this soon after a restart waits for the artist
@@ -138,6 +140,15 @@ class MainWindow(QMainWindow):
         self._recoloring = False  # a Color tab change is on its way (decision 0013)
         self._recolor_marked = 0  # masks it flagged stale
         self._work = Worker(self, name="window")  # file reads the window waits for
+        # Next-step guide (FR-APP-07)
+        self._phase = "none"  # engine: none, starting, opening, ready, lost
+        self._model = ("ready", "")  # SAM 3.1 state and error, from engine.status
+        self._frames_built = (0, 0)  # model frames built, of (build_frames progress)
+        self._prompting = 0  # prompts waiting for their mask
+        self._problem = ""  # the last failure, shown until the next action
+        self._note = ""  # what just finished, shown with the next step
+        self._job_dir = ""  # direction of the running propagation
+        self._job_total = 0
         self.watchdog: Watchdog | None = None  # NFR-01, development builds (`app.py`)
         self.autosave = QTimer(self)
         self.autosave.setInterval(AUTOSAVE_MS)
@@ -164,8 +175,16 @@ class MainWindow(QMainWindow):
         self.viewer.hovered.connect(self._show_hover)
         self.viewer.clicked.connect(self._on_click)
         self.viewer.boxed.connect(self._on_box)
-        self.tools.triggered.connect(lambda act: self.viewer.set_tool(act.data()))
-        self.setCentralWidget(self.viewer)
+        self.tools.triggered.connect(self._tool_picked)
+        self.guide = GuideBar()
+        self.guide.action.connect(self._guide_action)
+        central = QWidget()
+        col = QVBoxLayout(central)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(0)
+        col.addWidget(self.guide)
+        col.addWidget(self.viewer, 1)
+        self.setCentralWidget(central)
         self._set_engine_state("not running")
         self._update_actions()
 
@@ -201,6 +220,8 @@ class MainWindow(QMainWindow):
             d: self._action(track, text, key, lambda _=False, d=d: self.propagate(d))
             for (d, text), key in zip(DIRECTIONS.items(), ("P", "Shift+P", "Ctrl+P"), strict=True)
         }
+        for act in self.act_propagate.values():  # the toolbar buttons show the key too
+            act.setToolTip(f"{act.text()} ({act.shortcut().toString()})")
         track.addSeparator()
         self.act_cancel = self._action(track, "&Cancel job", "Esc", self.cancel_job)
         view = self.menuBar().addMenu("&View")
@@ -214,6 +235,9 @@ class MainWindow(QMainWindow):
         for act in (self.act_fill, self.act_outline, self.act_prompts):
             act.setCheckable(True)
             act.setChecked(True)
+        self.act_guide = self._action(view, "&Guide", "", self._guide_toggled)
+        self.act_guide.setCheckable(True)
+        self.act_guide.setChecked(True)
         view.addSeparator()
         self._action(view, "&Fit", "F", lambda: self.viewer.fit())
         self._action(view, "&Actual pixels", "Home", lambda: self.viewer.one_to_one())
@@ -269,15 +293,15 @@ class MainWindow(QMainWindow):
         self.concept_go = QPushButton("Go")
         tb.addWidget(self.concept_go)
         tb.addSeparator()
-        self.propagate_btn = QToolButton()
-        self.propagate_btn.setObjectName("propagate")
-        self.propagate_btn.setText("Propagate")
-        self.propagate_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        menu = QMenu(self.propagate_btn)
-        for act in self.act_propagate.values():
-            menu.addAction(act)
-        self.propagate_btn.setMenu(menu)
-        tb.addWidget(self.propagate_btn)
+        # Track (propagate, FR-SEG-04): a button per direction, enabled with its action.
+        self.track_buttons: dict[str, QToolButton] = {}
+        for d in ("bwd", "fwd", "both"):
+            btn = QToolButton()
+            btn.setObjectName(f"track_{d}")
+            btn.setDefaultAction(self.act_propagate[d])
+            tb.addWidget(btn)
+            self.track_buttons[d] = btn
+        self.propagate_btn = self.track_buttons["fwd"]
         self.splines_btn = QPushButton("Splines")
         tb.addWidget(self.splines_btn)
         self.export_btn = QToolButton()
@@ -301,7 +325,7 @@ class MainWindow(QMainWindow):
         self.banner.addWidget(self.banner_restart)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.banner)
         self.banner.setVisible(False)
-        self._session_widgets = [self.concept, self.concept_go, self.propagate_btn]
+        self._session_widgets = [self.concept, self.concept_go]
         self._session_widgets += [self.splines_btn, self.export_btn]
         for w in self._session_widgets:
             w.setEnabled(False)
@@ -425,6 +449,9 @@ class MainWindow(QMainWindow):
         self.session = None
         self.job = None
         self.setWindowTitle(f"{folder.name} - {APP_NAME}")
+        self._problem = self._note = ""
+        self._prompting = 0
+        self._frames_built = (0, 0)
         self._show_shot_info()
         self.color_tab.set_color(self.project.color)
         self._recoloring = False
@@ -441,7 +468,9 @@ class MainWindow(QMainWindow):
             self.bridge.notified.connect(self._on_notify)
             self._set_engine_state("starting")
             self.bridge.start()
+        self._phase = "opening"
         self.bridge.call("session.open", params, self._session_opened)
+        self._update_guide()
 
     def _session_opened(self, result: Any, err: BaseException | None, why: str = "open") -> None:
         """`why`: "open" (a project opened), "restart" (after an engine loss) or "recolor"
@@ -452,11 +481,14 @@ class MainWindow(QMainWindow):
             self._recoloring = False
         if err is not None:
             self._set_engine_state(f"could not open the session: {err}")
+            self._phase = "ready"
+            self._problem = f"The shot did not open: {err}"
             if why == "restart":
                 self._show_banner(f"The engine restarted but could not open the shot: {err}")
             self._update_actions()
             return
         self.session = result
+        self._phase = "ready"
         self._set_engine_state(f"ready, {result['frame_count']} frames")
         self._poll_engine()
         for w in self._session_widgets:
@@ -598,6 +630,7 @@ class MainWindow(QMainWindow):
         self.loader.prefetch(kind, range(self.frame + 1, self.frame + 1 + PREFETCH))
         self._show_overlay()
         self._show_prompts()
+        self._update_guide()
 
     # Masks and objects --------------------------------------------------------------
 
@@ -630,6 +663,7 @@ class MainWindow(QMainWindow):
     def _states_ready(self, states: dict[str, dict[int, tuple[int, bool]]]) -> None:
         self.mask_states = states
         self._show_strips()
+        self._update_guide()
 
     def _show_strips(self) -> None:
         """One strip per visible object, front first; anchors from the prompt log."""
@@ -689,6 +723,7 @@ class MainWindow(QMainWindow):
 
     def _object_selected(self, oid: str | None) -> None:
         self.selected_obj = oid
+        self._update_guide()
 
     def _image_area(self, kind: str) -> QRectF:
         """Where the image lies on the plate: the data window for plate frames (inside the
@@ -730,6 +765,11 @@ class MainWindow(QMainWindow):
             self._job_done(params)
 
     def _show_job(self, p: dict[str, Any]) -> None:
+        if p.get("job") == "build_frames":
+            self._frames_built = (int(p["done"]), int(p["total"]))
+        else:
+            self._job_total = int(p["total"])
+        self._update_guide()
         label = "Building model frames" if p.get("job") == "build_frames" else "Propagating"
         self.job_label.setText(f"{label} {p['done']}/{p['total']}")
         self.job_bar.setRange(0, int(p["total"]))
@@ -752,6 +792,8 @@ class MainWindow(QMainWindow):
         for w in self._session_widgets:
             w.setEnabled(False)
         self._set_engine_state(f"lost ({why})")
+        self._phase = "lost"
+        self._prompting = 0
         if job not in (None, STARTING) and frames:
             self._push(PropagateStep(self, str(job), self._job_text))
         self._update_actions()
@@ -782,6 +824,8 @@ class MainWindow(QMainWindow):
             return
         n = self.session["frame_count"]
         state = r.get("state", "ready")
+        self._model = (state, str(r.get("error", "")))
+        self._update_guide()
         if state == "loading":
             self._set_engine_state(f"loading {r.get('model', 'the model')}, {n} frames")
             if not self._load_poll.isActive():
@@ -806,6 +850,8 @@ class MainWindow(QMainWindow):
             return
         self._restarted_at = time.monotonic()
         self._set_engine_state("restarting")
+        self._phase = "opening"
+        self._update_guide()
         self.banner_text.setText("Restarting the engine...")
         self.bridge.restart()
         self.bridge.call(
@@ -890,6 +936,7 @@ class MainWindow(QMainWindow):
         for w in self._session_widgets:
             w.setEnabled(False)
         self._set_engine_state("building model frames")
+        self._frames_built = (0, 0)
         self._update_actions()
         self.bridge.call(
             "session.open",
@@ -914,6 +961,8 @@ class MainWindow(QMainWindow):
     def _launch_checked(self, ok: bool) -> None:
         if ok:
             self._message("Preflight passed")
+            self._note = "This machine passed the preflight check."
+            self._update_guide()
         elif self.preflight is not None and not self.preflight.isVisible():
             self.preflight.open()
 
@@ -930,6 +979,7 @@ class MainWindow(QMainWindow):
     def _new_preflight(self) -> PreflightPanel:
         self.preflight = PreflightPanel(self.preflight_checks, self)
         self.preflight.weights_installed.connect(self._weights_installed)
+        self.preflight.proceed.connect(self._proceed)
         return self.preflight
 
     def setup_weights(self) -> WeightsDialog:
@@ -939,13 +989,21 @@ class MainWindow(QMainWindow):
             return self._weights_dialog
         dlg = self._weights_dialog = WeightsDialog(self)
         dlg.installed.connect(self._weights_installed)
+        dlg.proceed.connect(self._proceed)
         dlg.open()
         return dlg
+
+    def _proceed(self) -> None:
+        """A dialog's Next: with no project open, the next step is making one."""
+        if self.project is None:
+            self.new_project()
 
     def _weights_installed(self, _state: Any) -> None:
         """A running engine that refused the weights loads them again after a restart."""
         if self._weights_failed and self.bridge is not None:
             self._weights_failed = False
+            self._model = ("loading", "")
+            self._problem = ""
             self.restart_engine()
 
     def _engine_error(self, err: BaseException) -> None:
@@ -995,6 +1053,7 @@ class MainWindow(QMainWindow):
         for act in self.act_propagate.values():
             act.setEnabled(idle)
         self.act_cancel.setEnabled(self.job not in (None, STARTING))
+        self._update_guide()
 
     def _undo(self) -> None:
         if self.job is not None:
@@ -1132,14 +1191,24 @@ class MainWindow(QMainWindow):
         """The prompt is logged already; its marker shows at once, its mask streams in
         through `mask_ready`, and a finished prompt is one undo step."""
         self.prompts_changed()
+        self._prompting += 1
+        self._problem = self._note = ""
 
         def done(result: Any, err: BaseException | None) -> None:
+            self._prompting -= 1
             if err is not None:  # no mask was made: the log and the project say so too
                 self.log.remove(prompt.seq)
                 if created is not None and self.project is not None:
                     self.remove_object(created.id)
                 self.prompts_changed()
+                what = "box" if prompt.kind == "box" else "click"
+                self._problem = f"The {what} did not make a mask: {err}"
+                self._poll_engine()  # a model that did not load says why
+                self._update_guide()
                 return
+            # The mask's area comes with the reply; the strips catch up a moment later.
+            area = int(result.get("area", 1))
+            self.mask_states.setdefault(prompt.obj, {})[prompt.frame] = (area, False)
             self._push(PromptStep(self, prompt, result["job"], created))
 
         self._engine_call(method, params, done)
@@ -1164,6 +1233,8 @@ class MainWindow(QMainWindow):
             "out_frame": hi,
         }
         self.job, self._job_text, self._job_frames = STARTING, DIRECTIONS[direction], 0
+        self._job_dir, self._job_total = direction, 0
+        self._problem = self._note = ""
         self._update_actions()
         self.bridge.call("propagate", params, self._propagate_started)
 
@@ -1171,6 +1242,7 @@ class MainWindow(QMainWindow):
         if err is not None:
             self.job = None
             self._message(f"Propagate failed: {err}")
+            self._problem = f"Propagate did not start: {err}"
             self._engine_error(err)
             self._update_actions()
             return
@@ -1197,15 +1269,89 @@ class MainWindow(QMainWindow):
         status = p.get("status")
         if self._job_frames:  # a cancelled job's finished frames are one step too
             self._push(PropagateStep(self, p["job"], self._job_text))
+        n = self._job_frames
         if status == "cancelled":
-            self._message(f"Cancelled after {self._job_frames} frames")
+            self._message(f"Cancelled after {n} frames")
+            self._note = f"Stopped after {n} frames; they are kept."
         elif status == "failed":
             err = (p.get("error") or {}).get("message", "unknown error")
             self._message(f"Propagate failed: {err}")
-        elif not self._job_frames:
+            self._problem = f"Propagate failed: {err}"
+        elif not n:
             self._message("Nothing to propagate from this frame")
+            self._problem = (
+                "Nothing to propagate from this frame: click the object here first, "
+                "or go to a frame where it has a mask."
+            )
+        else:
+            self._note = f"Tracked {n} frames." if n != 1 else "Tracked 1 frame."
         self._update_actions()
         self._strips_later.start()
+
+    # Next-step guide (FR-APP-07) -------------------------------------------------------
+
+    def guide_state(self) -> GuideState:
+        """What `guide.next_step` needs, from the window's state."""
+        if self.project is None:
+            return GuideState(note=self._note)
+        objs = {o.id: o for o in self.project.objects}
+        sel = objs.get(self.selected_obj) if self.selected_obj else None
+        states = self.mask_states.get(sel.id, {}) if sel else {}
+        here = states.get(self.frame)
+        on_frame = ""
+        if here is not None:
+            on_frame = "stale" if here[1] else ("empty" if here[0] == 0 else "mask")
+        act = self.tools.checkedAction()
+        running = self.job is not None
+        return GuideState(
+            project=True,
+            engine=self._phase,
+            model=self._model[0],
+            model_error=self._model[1],
+            frames=self._frames_built,
+            recoloring=self._recoloring,
+            tool=str(act.data()) if act is not None else "select",
+            objects=len(objs),
+            selected=sel.name if sel else "",
+            masked=sum(1 for a, s in states.values() if a and not s),
+            stale=sum(1 for _, s in states.values() if s),
+            on_frame=on_frame,
+            prompting=self._prompting,
+            job=self._job_dir if running else "",
+            job_frames=(self._job_frames, self._job_total) if running else (0, 0),
+            problem=self._problem,
+            note=self._note,
+        )
+
+    def _update_guide(self) -> None:
+        if not hasattr(self, "guide"):
+            return  # still building the window
+        g = next_step(self.guide_state())
+        if g != self.guide.guide:
+            self.guide.show_guide(g)
+
+    def _guide_toggled(self) -> None:
+        self.guide.setVisible(self.act_guide.isChecked())
+
+    def _tool_picked(self, act: QAction) -> None:
+        self.viewer.set_tool(act.data())
+        self._update_guide()
+
+    def pick_tool(self, name: str) -> None:
+        act = next(a for a in self.tools.actions() if a.data() == name)
+        act.trigger()
+
+    def _guide_action(self, key: str) -> None:
+        actions = {
+            "new": self.new_project,
+            "open": self._ask_open,
+            "preflight": self.show_preflight,
+            "weights": self.setup_weights,
+            "add_point": lambda: self.pick_tool("add_point"),
+            "propagate": lambda: self.propagate("fwd"),
+            "cancel": self.cancel_job,
+        }
+        actions[key]()
 
     # Saving -----------------------------------------------------------------------------
 

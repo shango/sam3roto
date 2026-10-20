@@ -215,6 +215,7 @@ Every FR has an ID that tests and commits reference (`FR-SEG-03`). "Must" ships 
 | FR-APP-04 | Log viewer and "copy diagnostics" | Copies versions, GPU, last 500 log lines | Should |
 | FR-APP-05 | Mode switcher Roto / 3D Object | `Ctrl+1` / `Ctrl+2`; shared state kept; 3D mode shows "component not installed" if the 3D runtime is absent (PRD_3D 10) | Must |
 | FR-APP-06 | Performance tab, presets, VRAM check, HUD | All `FR-PRF-*` in `docs/PERFORMANCE.md` | Must |
+| FR-APP-07 | Next-step guide (owner, 2026-10-20: "the user should be guided slightly") | One line above the viewer says what just happened and the next step, with a button for it; a failure (a model that did not load, a click that made no mask) stays there until the next action; dialogs that succeed (preflight, weights) say so and offer Next | Must |
 
 ## 6. Color pipeline spec
 
@@ -558,9 +559,9 @@ One main window, dark theme, laid out like a compositing app so Nuke and Silhoue
 
 | Region | Contents |
 | --- | --- |
-| Top toolbar | Mode switcher (Roto / 3D Object), tool buttons (Select, Add point, Remove point, Box), concept text field + Go, Propagate menu, Splines button, Export menu |
+| Top toolbar | Mode switcher (Roto / 3D Object), tool buttons (Select, Add point, Remove point, Box), concept text field + Go, Track backward, Track forward and Track both ways buttons (propagate; owner, 2026-10-20), Splines button, Export menu |
 | Left dock | Object list: color swatch, name, visibility eye, lock, stale/needs-key badges, drag to reorder layers |
-| Center | Viewer: plate or model view, mask overlay, spline overlay, prompt markers |
+| Center | Next-step guide (FR-APP-07; View > Guide hides it) above the viewer: plate or model view, mask overlay, spline overlay, prompt markers |
 | Right dock (tabs) | Object (name, holdouts, key frame, spline settings), Color (w, ev, knee, Recompute exposure, Apply; a change asks first when masks exist, marks them stale and is not an undo step, decision 0013), Shot info, Stability report, Performance (PERFORMANCE 11) |
 | Bottom | Timeline: ruler, in/out handles, one coverage strip per visible object, playhead, transport |
 | Status bar | Engine state, model version, GPU, performance HUD (fps, VRAM used and peak, CPU, ETA, cache; FR-PRF-07), job progress with cancel |
@@ -585,7 +586,7 @@ One main window, dark theme, laid out like a compositing app so Nuke and Silhoue
 | Add negative point | Remove-point tool, or Alt + left click | Negative prompt |
 | Box | Box tool, drag | Box prompt; creates an object if none selected |
 | Concept | Type text, Enter | New layers for every instance found on the current frame |
-| Propagate | `P` forward, `Shift+P` backward, `Ctrl+P` both | For selected objects (all if none) within in/out |
+| Propagate (Track) | `P` forward, `Shift+P` backward, `Ctrl+P` both, or the toolbar's Track buttons | For selected objects (all if none) within in/out |
 | Cancel job | `Esc` or status-bar cancel | Stops within 2 frames |
 | Set key frame | `K` on the current frame | Topology key for selected object |
 | Mark re-key | `Shift+K` | Adds a re-key frame |

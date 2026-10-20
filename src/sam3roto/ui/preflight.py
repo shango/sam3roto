@@ -58,6 +58,7 @@ class Checks:
 class PreflightPanel(QDialog):
     checked = Signal(bool)  # every check done; True when none failed
     weights_installed = Signal(object)  # WeightsState, from the Weights setup dialog
+    proceed = Signal()  # Next: every check passed, go on to the next step (FR-APP-07)
 
     def __init__(self, checks: Checks, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -69,6 +70,9 @@ class PreflightPanel(QDialog):
         self.running = False
         self._run_id = 0
         self._worker = Worker(self, threads=3, name="preflight")
+        self.summary = QLabel()  # one line on top: what the checks found, what to do
+        self.summary.setObjectName("preflight_summary")
+        self.summary.setWordWrap(True)
         grid = QGridLayout()
         grid.setColumnStretch(2, 1)
         self.state_labels: dict[str, QLabel] = {}
@@ -98,11 +102,17 @@ class PreflightPanel(QDialog):
         self.weights_btn.clicked.connect(self.setup_weights)
         self.rerun_btn = QPushButton("Run again")
         self.rerun_btn.clicked.connect(self.run)
+        self.next_btn = QPushButton("Next")
+        self.next_btn.setObjectName("preflight_next")
+        self.next_btn.clicked.connect(self._next)
+        self.next_btn.setVisible(False)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.addButton(self.next_btn, QDialogButtonBox.ButtonRole.AcceptRole)
         buttons.addButton(self.weights_btn, QDialogButtonBox.ButtonRole.ActionRole)
         buttons.addButton(self.rerun_btn, QDialogButtonBox.ButtonRole.ActionRole)
         buttons.rejected.connect(self.reject)
         lay = QVBoxLayout(self)
+        lay.addWidget(self.summary)
         lay.addLayout(grid)
         lay.addStretch(1)
         lay.addWidget(buttons)
@@ -120,6 +130,7 @@ class PreflightPanel(QDialog):
         self.rerun_btn.setEnabled(False)
         for key, _ in ROWS:
             self._show(key, RUNNING, "", "")
+        self._summarize()
 
         def got(checks: Any, err: BaseException | None, keys: tuple[str, ...]) -> None:
             if run != self._run_id:
@@ -151,6 +162,36 @@ class PreflightPanel(QDialog):
     def _set(self, c: pf.Check) -> None:
         self.results[c.key] = c
         self._show(c.key, c.state, c.detail, c.fix if c.state == pf.FAIL else "")
+        self._summarize()
+
+    def _summarize(self) -> None:
+        """The top line: checking, all passed (with Next), or which checks need work."""
+        labels = dict(ROWS)
+        failed = [
+            labels[k] for k, _ in ROWS if k in self.results and self.results[k].state == pf.FAIL
+        ]
+        if failed:
+            n = len(failed)
+            text = (
+                f"{n} check{'s' if n > 1 else ''} need{'' if n > 1 else 's'} attention: "
+                f"{', '.join(failed)}. Follow the steps under each, then click Run again."
+            )
+            colour = LOOK[pf.FAIL][1]
+        elif len(self.results) < len(ROWS):
+            text, colour = "Checking this machine...", LOOK[RUNNING][1]
+        else:
+            text = "All checks passed: this machine is ready for SAM 3 Roto. Click Next."
+            colour = LOOK[pf.PASS][1]
+        self.summary.setText(text)
+        self.summary.setStyleSheet(f"color: {colour}; font-weight: bold")
+        ok = self.passed
+        self.next_btn.setVisible(ok)
+        if ok:
+            self.next_btn.setDefault(True)
+
+    def _next(self) -> None:
+        self.proceed.emit()
+        self.accept()
 
     def _show(self, key: str, state: str, detail: str, fix: str) -> None:
         text, colour = LOOK[state]

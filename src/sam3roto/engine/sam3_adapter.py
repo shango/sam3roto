@@ -279,6 +279,11 @@ class Sam31Adapter:
             log.info("SAM 3.1 loaded in %.1f s on %s", time.perf_counter() - t0, self.gpu)
             if self.s.warm_up:
                 self._warm_up()
+        except ImportError as e:  # a broken install, not a broken GPU: say which
+            self._error = RpcError(
+                "E_NO_GPU", f"PyTorch or SAM 3 is missing from the engine runtime ({e})"
+            )
+            log.error("SAM 3.1 load failed: %s", e)
         except BaseException as e:
             self._error = e
             log.error("SAM 3.1 load failed: %s", e)

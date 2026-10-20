@@ -19,6 +19,7 @@ import numpy as np
 
 from sam3roto.engine.adapter import AdapterOOM, Direction, FrameMasks, MaskResult
 from sam3roto.io.model_frames import read
+from sam3roto.rpc.protocol import RpcError
 
 LOGITS_SIZE = 64
 
@@ -32,8 +33,17 @@ def fake_logits(mask: np.ndarray) -> np.ndarray:
 
 class FakeSamAdapter:
     def __init__(
-        self, gt: Path | None = None, delay: float = 0.0, oom_over: int | None = None
+        self,
+        gt: Path | None = None,
+        delay: float = 0.0,
+        oom_over: int | None = None,
+        load_s: float = 0.0,
+        load_error: str | None = None,
     ) -> None:
+        # Test hooks for the UI (FR-APP-07): the model takes `load_s` seconds to load,
+        # or never loads (`load_error`), as the real adapter reports in engine.status.
+        self.loaded_at = time.monotonic() + load_s
+        self.load_error = load_error
         self.gt_plate = np.load(gt)["masks"] if gt else None  # (T, H, W) bool, plate res
         self.delay = delay
         self.oom_over = oom_over  # simulate OOM when a session has more frames than this
@@ -57,7 +67,19 @@ class FakeSamAdapter:
         self.released = 0
 
     def info(self) -> dict[str, object]:
-        return {"model": "fake", "gpu": "none", "vram_used": 0, "vram_total": 0}
+        out: dict[str, object] = {"model": "fake", "gpu": "none", "vram_used": 0}
+        out["vram_total"] = 0
+        if self.load_error:
+            out |= {"state": "error", "error": self.load_error}
+        elif time.monotonic() < self.loaded_at:
+            out["state"] = "loading"
+        return out
+
+    def _ready(self) -> None:
+        """Like the real adapter: requests wait for the model, or get its load error."""
+        if self.load_error:
+            raise RpcError("E_NO_GPU", self.load_error)
+        time.sleep(max(0.0, self.loaded_at - time.monotonic()))
 
     def capabilities(self) -> dict[str, Any]:
         return {
@@ -78,6 +100,7 @@ class FakeSamAdapter:
         self.released += 1
 
     def open(self, frames_dir: Path, frame_count: int) -> None:
+        self._ready()
         if self.oom_over is not None and frame_count > self.oom_over:
             raise AdapterOOM(f"simulated OOM for {frame_count} frames")
         self.frames_dir, self.count = frames_dir, frame_count

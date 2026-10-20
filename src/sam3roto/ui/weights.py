@@ -32,8 +32,12 @@ INTRO = (
 )
 
 
+OK_COLOUR, BAD_COLOUR = "#009E73", "#E69F00"  # Okabe-Ito, as the preflight panel
+
+
 class WeightsDialog(QDialog):
     installed = Signal(object)  # WeightsState of a verified install
+    proceed = Signal()  # Next: the weights are verified, go on to the next step (FR-APP-07)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -69,6 +73,11 @@ class WeightsDialog(QDialog):
         row.addStretch(1)
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         close.rejected.connect(self.reject)
+        self.next_btn = QPushButton("Next")
+        self.next_btn.setObjectName("weights_next")
+        self.next_btn.clicked.connect(self._next)
+        self.next_btn.setVisible(False)
+        close.addButton(self.next_btn, QDialogButtonBox.ButtonRole.AcceptRole)
         lay = QVBoxLayout(self)
         for w in (intro, where, self.status, self.progress):
             lay.addWidget(w)
@@ -78,6 +87,9 @@ class WeightsDialog(QDialog):
 
     def _busy(self, busy: bool, copying: bool = False) -> None:
         self.busy = busy
+        if busy:
+            self.status.setStyleSheet("")
+            self.next_btn.setVisible(False)
         self.choose_btn.setEnabled(not busy)
         self.check_btn.setEnabled(not busy)
         self.cancel_btn.setVisible(copying)
@@ -99,13 +111,17 @@ class WeightsDialog(QDialog):
         self._busy(False)
         if err is not None:
             self.status.setText(f"Could not read the weights: {err}")
+            self.status.setStyleSheet(f"color: {BAD_COLOUR}; font-weight: bold")
             return
         self._show(state)
 
     def _show(self, state: W.WeightsState) -> None:
         self.state = state
         if state.ok:
-            text = "Installed and verified: the SHA-256 matches the SAM 3.1 checkpoint."
+            text = (
+                "Installed and verified: the SHA-256 matches the SAM 3.1 checkpoint. "
+                "Click Next to continue."
+            )
         elif state.present:
             text = (
                 "The installed file does not match the SAM 3.1 checkpoint (damaged or another "
@@ -114,6 +130,16 @@ class WeightsDialog(QDialog):
         else:
             text = "Not installed."
         self.status.setText(text)
+        colour = OK_COLOUR if state.ok else BAD_COLOUR
+        self.status.setStyleSheet(f"color: {colour}; font-weight: bold")
+        self.next_btn.setVisible(state.ok)
+        if state.ok:
+            self.next_btn.setDefault(True)
+            self.next_btn.setFocus()
+
+    def _next(self) -> None:
+        self.proceed.emit()
+        self.accept()
 
     def _choose(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -140,6 +166,7 @@ class WeightsDialog(QDialog):
             self.status.setText("Copy cancelled; nothing was installed.")
         elif err is not None:
             self.status.setText(f"Not installed: {err}")
+            self.status.setStyleSheet(f"color: {BAD_COLOUR}; font-weight: bold")
         else:
             self._show(state)
             self.installed.emit(state)
