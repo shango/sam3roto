@@ -56,3 +56,33 @@ def test_moving_region_matched_with_flow() -> None:
     assert [(t.first, t.last) for t in track_regions(masks, flow)] == [(0, 3)]
     # Without flow the 30 px jump breaks the match (IoU 0).
     assert len(track_regions(masks, _zero_flow)) == 4
+
+
+def _warp_reference(mask: np.ndarray, flow: np.ndarray) -> np.ndarray:
+    """`contours._warp` as first written: median over a (K, 2) gather."""
+    import cv2
+
+    if not mask.any():
+        return mask
+    dx, dy = np.median(flow[mask], axis=0)
+    m = np.array([[1, 0, dx], [0, 1, dy]], dtype=np.float32)
+    h, w = mask.shape
+    return cv2.warpAffine(mask.astype(np.uint8), m, (w, h), flags=cv2.INTER_NEAREST).astype(bool)
+
+
+def test_warp_matches_reference() -> None:
+    """NFR-05: the faster per-channel median moves regions exactly as before (odd and even
+    pixel counts, ties, moves off the frame)."""
+    from sam3roto.splines.contours import _warp
+
+    rng = np.random.default_rng(3)
+    for k in range(12):
+        mask = np.zeros((100, 160), bool)
+        mask[20 : 41 + k, 30 : 70 + 3 * k] = True
+        move = np.array([13.3 * k - 60.0, 30.0 - 9.1 * k])
+        flow = (rng.normal(0.0, 4.0 + 10 * (k % 3), (100, 160, 2)) + move).astype(np.float32)
+        if k % 4 == 0:  # many equal values around the median
+            flow = np.round(flow)
+        got, ref = _warp(mask, flow), _warp_reference(mask, flow)
+        assert got.dtype == bool
+        np.testing.assert_array_equal(got, ref)
