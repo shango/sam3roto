@@ -78,7 +78,7 @@ Exit (PRD 15): an artist cuts out one object with corrections, entirely in the a
 | M2.5 | New project dialog (pattern, range, gaps and hold, RGB source), Shot info and Color tabs, preflight panel and weights dialog, engine crash banner and restart | FR-PRJ-01 to 03, FR-COL-02, FR-APP-01, FR-APP-02 | todo |
 | M2.6 (B5) | Real engine over `AF_PIPE` on ELOT0191; the owner's hands-on test (M2 exit) | 15 | todo |
 
-Known spec gap for M2.4: undo deletes mask versions (PRD 11), but only the engine writes masks and PRD 7 has no RPC for it; decision 0012 will propose one (and how the engine's SAM session forgets an undone click) before it is built.
+Known spec gap for M2.4: undo deletes mask versions (PRD 11), but only the engine writes masks and PRD 7 has no RPC for it. Decision 0012 (proposed 2026-10-20) adds `job.undo`, `job.redo`, `job.discard`, says how SAM forgets an undone click, and starts corrections on propagated frames from the stored mask; M2.4 waits for the owner's sign-off.
 
 ## Roadmap to v1.0 and v1.1
 
@@ -102,6 +102,8 @@ Roto v1.0: about 17 to 27 sessions. B3a (LTX soft edges, 5090) is off the v1.0 p
 Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
+
+- 2026-10-20 (session 14, `m2-ui-shell`): decision 0012 written (undo and redo RPCs with hidden versions, SAM forgets via prompt-log replay, corrections on propagated frames start from the stored mask, undo stack per open project); waiting on the owner before M2.4.
 
 - 2026-10-20 (end of session 13, M2.3b on `m2-ui-shell`): timeline (`ui.timeline`: ruler, in/out handles, one strip per visible object from `MaskStore.frame_states` (tracked, empty, stale) with anchors from the prompt log, playhead, scrub, click a strip to select its object), transport row (to in, step, play, to out, frame field), Space plays between in and out at the plate's fps, I/O set in/out, current frame and in/out restored on reopen (`ui.view_state`, `%LOCALAPPDATA%\SAM3Roto\view_state.json`). Checked on ELOT0191 b3mix. CPU 626 passed + 2 xfail. Handoff written for a context clear; next: decision 0012 (undo RPC), then M2.4.
 
