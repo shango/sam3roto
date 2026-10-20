@@ -8,8 +8,16 @@ import json
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QKeySequence
+from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QCloseEvent,
+    QGuiApplication,
+    QKeySequence,
+    QPixmap,
+    QShowEvent,
+)
 from PySide6.QtWidgets import (
     QComboBox,
     QDockWidget,
@@ -22,6 +30,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QTabWidget,
     QToolBar,
     QToolButton,
@@ -29,13 +38,18 @@ from PySide6.QtWidgets import (
 )
 
 from sam3roto.core.project import PROJECT_EXT, Project
+from sam3roto.io.frame_cache import FrameCache
+from sam3roto.io.model_frames import ModelFrames
 from sam3roto.perf.schema import keys_for
 from sam3roto.perf.store import effective, load_machine
 from sam3roto.ui.bridge import EngineBridge
+from sam3roto.ui.frames import MODEL, PLATE, FrameLoader
+from sam3roto.ui.viewer import Viewer
 
 APP_NAME = "SAM 3 Roto"
 TOOLS = ("select", "add_point", "remove_point", "box")
 TABS = ("Object", "Color", "Shot info", "Stability report", "Performance")
+PREFETCH = 8  # frames loaded ahead of the playhead
 
 
 def engine_settings(project: Project) -> dict[str, Any]:
@@ -55,13 +69,17 @@ class MainWindow(QMainWindow):
         self.folder: Path | None = None
         self.session: dict[str, Any] | None = None  # session.open result
         self.bridge: EngineBridge | None = None
+        self.loader: FrameLoader | None = None
+        self.frame = 0
         self.setWindowTitle(APP_NAME)
         self.resize(1600, 1000)
         self._build_actions()
         self._build_toolbar()
         self._build_docks()
         self._build_status()
-        self.setCentralWidget(self._placeholder("viewer", "Open a project (Ctrl+O)"))
+        self.viewer = Viewer(opengl=QGuiApplication.platformName() != "offscreen")
+        self.viewer.hovered.connect(self._show_hover)
+        self.setCentralWidget(self.viewer)
         self._set_engine_state("not running")
 
     # Layout -------------------------------------------------------------------------
@@ -83,7 +101,23 @@ class MainWindow(QMainWindow):
         quit_.setShortcut(QKeySequence.StandardKey.Quit)
         quit_.triggered.connect(self.close)
         self.menuBar().addMenu("&Edit")
-        self.menuBar().addMenu("&View")
+        view = self.menuBar().addMenu("&View")
+        self.act_model_view = self._action(view, "&Model view", "M", self._show_frame)
+        self.act_model_view.setCheckable(True)  # FR-COL-03: the frames SAM receives
+        self.act_model_view.setEnabled(False)
+        view.addSeparator()
+        self._action(view, "&Fit", "F", lambda: self.viewer.fit())
+        self._action(view, "&Actual pixels", "Home", lambda: self.viewer.one_to_one())
+        view.addSeparator()
+        self._action(view, "&Next frame", "Right", lambda: self.go_to(self.frame + 1))
+        self._action(view, "&Previous frame", "Left", lambda: self.go_to(self.frame - 1))
+
+    def _action(self, menu: QMenu, text: str, key: str, slot: Any) -> QAction:
+        act = QAction(text, self)
+        act.setShortcut(QKeySequence(key))
+        act.triggered.connect(slot)
+        menu.addAction(act)
+        return act
 
     def _build_toolbar(self) -> None:
         tb = QToolBar("Tools")
@@ -158,11 +192,16 @@ class MainWindow(QMainWindow):
         bottom.setObjectName("timeline_dock")
         bottom.setWidget(self._placeholder("timeline", "Timeline"))
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, bottom)
+        self._docks = (left, right, bottom)
+        self._sized = False
 
     def _build_status(self) -> None:
         sb = self.statusBar()
         self.engine_state = QLabel()
         self.engine_state.setObjectName("engine_state")
+        self.frame_label = QLabel()
+        self.frame_label.setObjectName("frame_label")
+        self.hover_label = QLabel()
         self.job_label = QLabel()
         self.job_bar = QProgressBar()
         self.job_bar.setObjectName("job_progress")
@@ -171,9 +210,23 @@ class MainWindow(QMainWindow):
         for w in (self.job_label, self.job_bar, self.job_cancel):
             w.setVisible(False)
         sb.addWidget(self.engine_state)
+        sb.addWidget(self.frame_label)
+        sb.addWidget(self.hover_label)
         sb.addPermanentWidget(self.job_label)
         sb.addPermanentWidget(self.job_bar)
         sb.addPermanentWidget(self.job_cancel)
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        if not self._sized:  # after the first layout pass
+            self._sized = True
+            QTimer.singleShot(0, self._size_docks)
+
+    def _size_docks(self) -> None:
+        """The viewer gets the room; docks start narrow (artists resize them)."""
+        left, right, bottom = self._docks
+        self.resizeDocks([left, right], [260, 390], Qt.Orientation.Horizontal)
+        self.resizeDocks([bottom], [170], Qt.Orientation.Vertical)
 
     def _set_engine_state(self, text: str) -> None:
         self.engine_state.setText(f"Engine: {text}")
@@ -192,6 +245,7 @@ class MainWindow(QMainWindow):
         self.session = None
         self.setWindowTitle(f"{folder.name} - {APP_NAME}")
         self._show_shot_info()
+        self._start_viewer()
         params = {"project": str(folder)}
         if self.bridge is None:
             args = [*self.engine_args, "--settings", json.dumps(engine_settings(self.project))]
@@ -213,6 +267,12 @@ class MainWindow(QMainWindow):
         self._set_engine_state(f"ready, {result['frame_count']} frames")
         for w in self._session_widgets:
             w.setEnabled(True)
+        if self.loader is not None and self.folder is not None:
+            th = result["transform_hash"]
+            self.loader.set_model_frames(
+                ModelFrames.load(self.folder / "cache" / "model_frames" / th)
+            )
+            self.act_model_view.setEnabled(True)
 
     def _show_shot_info(self) -> None:
         assert self.project is not None
@@ -233,8 +293,75 @@ class MainWindow(QMainWindow):
         for label, value in rows.items():
             v = QLabel(value)
             v.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            v.setToolTip(value)  # long values (the plate path) are cut, never widen the dock
+            v.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             self.shot_form.addRow(label, v)
             self.shot_values[label] = v
+
+    # Viewer -------------------------------------------------------------------------
+
+    def _start_viewer(self) -> None:
+        assert self.project is not None
+        if self.loader is not None:
+            self.loader.shutdown()
+        eff = effective("roto", self.project, load_machine())
+        cache = FrameCache(int(eff["proxy_ram_gb"]) << 30)  # PRF-G13
+        self.loader = FrameLoader(
+            self.project.plate, cache, int(eff["loader_threads"]), eff["proxy_resolution"], self
+        )
+        self.loader.ready.connect(self._frame_loaded)
+        self.loader.failed.connect(self._frame_failed)
+        self.act_model_view.setChecked(False)
+        self.act_model_view.setEnabled(False)
+        plate = self.project.plate
+        self.viewer.set_plate(plate.width, plate.height)
+        self.viewer.image.setPixmap(QPixmap())
+        self.frame = plate.first
+        self._show_frame()
+        self.viewer.fit()
+
+    def view_kind(self) -> str:
+        return MODEL if self.act_model_view.isChecked() else PLATE
+
+    def go_to(self, frame: int) -> None:
+        """Make `frame` current (clamped to the plate range) and show it."""
+        if self.project is None:
+            return
+        plate = self.project.plate
+        self.frame = min(max(frame, plate.first), plate.last)
+        self._show_frame()
+
+    def _show_frame(self) -> None:
+        if self.loader is None or self.project is None:
+            return
+        self.frame_label.setText(f"Frame {self.frame}")
+        kind = self.view_kind()
+        img = self.loader.get(kind, self.frame)
+        if img is not None:
+            self.viewer.show_image(img, self._image_area(kind))
+        self.loader.prefetch(kind, range(self.frame + 1, self.frame + 1 + PREFETCH))
+
+    def _image_area(self, kind: str) -> QRectF:
+        """Where the image lies on the plate: the data window for plate frames (inside the
+        display window), the whole plate for model frames."""
+        assert self.project is not None
+        plate = self.project.plate
+        if kind == PLATE and plate.data_window and plate.display_window:
+            x0, y0, x1, y1 = plate.data_window
+            dx, dy = x0 - plate.display_window[0], y0 - plate.display_window[1]
+            return QRectF(dx - 0.5, dy - 0.5, x1 - x0 + 1, y1 - y0 + 1)
+        return self.viewer.plate
+
+    def _frame_loaded(self, kind: str, frame: int) -> None:
+        if frame == self.frame and kind == self.view_kind():
+            self._show_frame()
+
+    def _frame_failed(self, kind: str, frame: int, why: str) -> None:
+        if frame == self.frame and kind == self.view_kind():
+            self.statusBar().showMessage(f"Frame {frame}: {why}", 5000)
+
+    def _show_hover(self, x: float, y: float) -> None:
+        self.hover_label.setText(f"x {x + 0.5:.0f}  y {y + 0.5:.0f}" if self.project else "")
 
     # Engine events ----------------------------------------------------------------
 
@@ -262,6 +389,8 @@ class MainWindow(QMainWindow):
         self._set_engine_state(f"lost ({why})")
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self.loader is not None:
+            self.loader.shutdown()
         if self.bridge is not None:
             self.bridge.shutdown()
             self.bridge = None

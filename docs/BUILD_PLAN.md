@@ -72,7 +72,7 @@ Exit (PRD 15): an artist cuts out one object with corrections, entirely in the a
 | Chunk | Work | PRD | Status |
 | --- | --- | --- | --- |
 | M2.1 | App entry (`sam3roto` GUI script), dark theme, main window layout (toolbar, object dock, viewer, right tabs, timeline, status bar), `EngineBridge` (engine spawned off the UI thread, calls on a worker, notifications as Qt signals, engine loss detected), open project | 4, 11, FR-APP-02 (detection) | done 2026-10-20 |
-| M2.2 | `io.display` (OCIO built-in CG config pinned, Linear Rec.709 (sRGB) to sRGB - Display, Un-tone-mapped), frame loader pool and LRU proxy cache, viewer (zoom, pan, F, Home, plate px readout), model view (M) | 6, 11, FR-COL-03, FR-COL-04, NFR-02 | todo |
+| M2.2 | `io.display` (OCIO built-in CG config pinned, Linear Rec.709 (sRGB) to sRGB - Display, Un-tone-mapped), frame loader pool and LRU proxy cache, viewer (zoom, pan, F, Home, plate px readout), model view (M) | 6, 11, FR-COL-03, FR-COL-04, NFR-02 | done 2026-10-20 |
 | M2.3 | Mask reader (read-only `masks.sqlite`, off the UI thread), overlays (35% fill, 1 px outline), object list (swatch, name, eye, lock, badges, drag to reorder layers), timeline (ruler, in/out, strips: tracked, anchor, stale, empty, needs key; playhead; transport) | 11, FR-LAY-01, FR-LAY-05 | todo |
 | M2.4 | Tools (add point, remove point or Alt, box), prompt previews, propagate (P, Shift+P, Ctrl+P), progress and cancel (Esc), masks streaming in, undo stack, autosave and lock file | 11, FR-SEG-01, 02, 04 to 07, FR-APP-03, FR-PRJ-04 | todo |
 | M2.5 | New project dialog (pattern, range, gaps and hold, RGB source), Shot info and Color tabs, preflight panel and weights dialog, engine crash banner and restart | FR-PRJ-01 to 03, FR-COL-02, FR-APP-01, FR-APP-02 | todo |
@@ -102,6 +102,8 @@ Roto v1.0: about 17 to 27 sessions. B3a (LTX soft edges, 5090) is off the v1.0 p
 Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
+
+- 2026-10-20 (session 13, M2.2 on `m2-ui-shell`): `io.display` (OCIO built-in `cg-config-v2.2.0_aces-v1.3_ocio-v2.4`, Linear Rec.709 (sRGB) to sRGB - Display, Un-tone-mapped: the piecewise sRGB encoding within 1/255), `io.frame_cache` (LRU by bytes), `ui.frames.FrameLoader` (PRF-G12 threads, PRF-G13 budget, PRF-G14 proxy size; the frame on screen overtakes prefetches), `ui.viewer.Viewer` (plate px scene, zoom, middle-button pan, F, Home), model view (M), Left/Right stepping, plate px readout; checked visually on ELOT0191 with `tools/ui_snapshot.py`. CPU 615 passed + 2 xfail.
 
 - 2026-10-20 (session 13): owner chose option (a) for UHD speed (decision 0008 approval 9); `m5-band-fields` merged to `main` after CPU 600 passed + 2 xfail, real-shot gates 5 passed, speed tests 2 passed, GPU 18 passed. M2 started on `m2-ui-shell` (plan above). M2.1 done: `sam3roto` GUI entry, dark theme, main window with PRD 11's regions, `EngineBridge` (spawn and requests off the UI thread, immediate methods on their own worker, notifications and results on the UI thread, engine loss detected), open project with Shot info; offscreen Qt tests against the fake engine. CPU 606 passed + 2 xfail.
 
