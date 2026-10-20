@@ -51,6 +51,7 @@ def main() -> None:
     assert loader is not None
     pump(lambda: (win.view_kind(), win.frame) in loader.cache, 60)
     pump(lambda: win._overlay_frame == win.frame, 20)  # masks, when the project has some
+    pump(lambda: bool(win.mask_states) or not (a.project / "masks.sqlite").exists(), 20)
     pump(lambda: False, 0.3)
     win.grab().save(str(a.out))
     print(f"saved {a.out}: frame {win.frame}, {win.view_kind()} view")

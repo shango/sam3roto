@@ -68,6 +68,7 @@ class MaskOverlays(QObject):
     masks changed (on `mask_ready`) or everything (when styles change)."""
 
     ready = Signal(int)
+    states_ready = Signal(object)  # MaskStore.frame_states(), for the timeline
 
     def __init__(self, store_path: Path, plate_size: tuple[int, int], parent=None) -> None:
         super().__init__(parent)
@@ -104,6 +105,15 @@ class MaskOverlays(QObject):
                 self._frame_gen[f] = self._frame_gen.get(f, 0) + 1
             for key in [k for k in self._cache if k[0] in drop]:
                 del self._cache[key]
+
+    def request_states(self) -> None:
+        """Current frame states of every object, read on the worker; `states_ready` follows."""
+        self._pool.submit(self._states)
+
+    def _states(self) -> None:
+        if self._store is None:
+            self._store = MaskStore.reader(self.store_path)
+        self.states_ready.emit({} if self._store is None else self._store.frame_states())
 
     def _build(self, key: tuple[int, tuple[tuple[str, str], ...]], stamp: tuple[int, int]) -> None:
         frame, styles = key

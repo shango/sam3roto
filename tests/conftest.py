@@ -19,6 +19,15 @@ sys.path.insert(0, str(ROOT / "hosts" / "silhouette"))
 # Qt UI tests (M2): offscreen, against the real engine process with the fake adapter. -----
 
 
+@pytest.fixture(autouse=True)
+def _view_state_in_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The window saves the current frame and in/out per project on close: keep it out of
+    the real %LOCALAPPDATA% during tests."""
+    from sam3roto.ui import view_state
+
+    monkeypatch.setattr(view_state, "state_path", lambda: tmp_path / "view_state.json")
+
+
 @pytest.fixture(scope="session")
 def qapp() -> Any:
     from PySide6.QtWidgets import QApplication

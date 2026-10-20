@@ -37,14 +37,17 @@ from PySide6.QtWidgets import (
 )
 
 from sam3roto.core.project import PROJECT_EXT, Project
+from sam3roto.core.prompts import PromptLog
 from sam3roto.io.frame_cache import FrameCache
 from sam3roto.io.model_frames import ModelFrames
 from sam3roto.perf.schema import keys_for
 from sam3roto.perf.store import effective, load_machine
+from sam3roto.ui import view_state
 from sam3roto.ui.bridge import EngineBridge
 from sam3roto.ui.frames import MODEL, PLATE, FrameLoader
 from sam3roto.ui.objects import ObjectList
 from sam3roto.ui.overlays import MaskOverlays
+from sam3roto.ui.timeline import Strip, TimelinePanel, strip_states
 from sam3roto.ui.viewer import Viewer
 
 APP_NAME = "SAM 3 Roto"
@@ -74,6 +77,13 @@ class MainWindow(QMainWindow):
         self.overlays: MaskOverlays | None = None
         self.selected_obj: str | None = None
         self._overlay_frame: int | None = None  # frame whose masks the viewer shows
+        self.mask_states: dict[str, dict[int, tuple[int, bool]]] = {}  # frame_states()
+        self.playing = QTimer(self)
+        self.playing.timeout.connect(self._play_step)
+        self._strips_later = QTimer(self)  # strips refresh at most every 250 ms
+        self._strips_later.setSingleShot(True)
+        self._strips_later.setInterval(250)
+        self._strips_later.timeout.connect(self._refresh_strips)
         self.frame = 0
         self.setWindowTitle(APP_NAME)
         self.resize(1600, 1000)
@@ -121,6 +131,10 @@ class MainWindow(QMainWindow):
         view.addSeparator()
         self._action(view, "&Next frame", "Right", lambda: self.go_to(self.frame + 1))
         self._action(view, "&Previous frame", "Left", lambda: self.go_to(self.frame - 1))
+        self._action(view, "&Play / pause", "Space", self.toggle_play)
+        view.addSeparator()
+        self._action(view, "Set &in point", "I", lambda: self._set_range(self.frame, None))
+        self._action(view, "Set &out point", "O", lambda: self._set_range(None, self.frame))
 
     def _action(self, menu: QMenu, text: str, key: str, slot: Any) -> QAction:
         act = QAction(text, self)
@@ -201,7 +215,16 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, right)
         bottom = QDockWidget("Timeline", self)
         bottom.setObjectName("timeline_dock")
-        bottom.setWidget(self._placeholder("timeline", "Timeline"))
+        self.timeline_panel = TimelinePanel()
+        self.timeline = self.timeline_panel.timeline
+        self.timeline.frame_picked.connect(self.go_to)
+        self.timeline.object_picked.connect(self.objects.select)
+        self.timeline.range_changed.connect(lambda a, b: self._save_view())
+        self.timeline_panel.step.connect(lambda d: self.go_to(self.frame + d))
+        self.timeline_panel.jump.connect(self._jump)
+        self.timeline_panel.play.connect(self.toggle_play)
+        self.timeline_panel.frame_box.valueChanged.connect(self.go_to)
+        bottom.setWidget(self.timeline_panel)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, bottom)
         self._docks = (left, right, bottom)
         self._sized = False
@@ -328,6 +351,7 @@ class MainWindow(QMainWindow):
         plate_size = (self.project.plate.width, self.project.plate.height)
         self.overlays = MaskOverlays(self.folder / "masks.sqlite", plate_size, self)
         self.overlays.ready.connect(self._overlay_ready)
+        self.overlays.states_ready.connect(self._states_ready)
         self._overlay_frame = None
         self.loader.failed.connect(self._frame_failed)
         self.act_model_view.setChecked(False)
@@ -335,9 +359,16 @@ class MainWindow(QMainWindow):
         plate = self.project.plate
         self.viewer.set_plate(plate.width, plate.height)
         self.viewer.image.setPixmap(QPixmap())
+        self.playing.stop()
+        self.playing.setInterval(max(1, round(1000 / (plate.fps or 24.0))))
+        self.timeline_panel.set_shot(plate.first, plate.last)
+        saved = view_state.load(self.folder)  # FR-PRJ-04: reopen where the artist was
+        self.timeline.set_range(saved.get("in", plate.first), saved.get("out", plate.last))
         self.frame = plate.first
-        self._show_frame()
+        self.go_to(int(saved.get("frame", plate.first)))
         self.viewer.fit()
+        self.mask_states = {}
+        self._refresh_strips()
 
     def view_kind(self) -> str:
         return MODEL if self.act_model_view.isChecked() else PLATE
@@ -348,7 +379,40 @@ class MainWindow(QMainWindow):
             return
         plate = self.project.plate
         self.frame = min(max(frame, plate.first), plate.last)
+        self.timeline_panel.set_frame(self.frame)
         self._show_frame()
+
+    def in_out(self) -> tuple[int, int]:
+        """The propagation range (FR-SEG-07)."""
+        return self.timeline.in_frame, self.timeline.out_frame
+
+    def _set_range(self, in_frame: int | None, out_frame: int | None) -> None:
+        lo, hi = self.in_out()
+        self.timeline.set_range(
+            lo if in_frame is None else in_frame, hi if out_frame is None else out_frame
+        )
+
+    def _jump(self, where: str) -> None:
+        lo, hi = self.in_out()
+        self.go_to(lo if where == "in" else hi)
+
+    def toggle_play(self) -> None:
+        """Space: play from the proxy cache between in and out, looping (PRD 11)."""
+        if self.project is None:
+            return
+        if self.playing.isActive():
+            self.playing.stop()
+        else:
+            self.playing.start()
+
+    def _play_step(self) -> None:
+        lo, hi = self.in_out()
+        self.go_to(lo if self.frame >= hi or self.frame < lo else self.frame + 1)
+
+    def _save_view(self) -> None:
+        if self.folder is not None and self.project is not None:
+            lo, hi = self.in_out()
+            view_state.save(self.folder, {"frame": self.frame, "in": lo, "out": hi})
 
     def _show_frame(self) -> None:
         if self.loader is None or self.project is None:
@@ -385,6 +449,28 @@ class MainWindow(QMainWindow):
         if frame == self.frame:
             self._show_overlay()
 
+    def _refresh_strips(self) -> None:
+        if self.overlays is not None:
+            self.overlays.request_states()
+
+    def _states_ready(self, states: dict[str, dict[int, tuple[int, bool]]]) -> None:
+        self.mask_states = states
+        self._show_strips()
+
+    def _show_strips(self) -> None:
+        """One strip per visible object, front first; anchors from the prompt log."""
+        if self.project is None or self.folder is None:
+            return
+        log = PromptLog(self.folder / "prompts.jsonl")
+        objs = {o.id: o for o in self.project.objects}
+        strips = []
+        for oid in self.project.layer_order:
+            o = objs.get(oid)
+            if o is not None and o.visible:
+                state = strip_states(self.mask_states.get(oid, {}))
+                strips.append(Strip(oid, o.name, o.color, state, set(log.anchors(oid))))
+        self.timeline.set_strips(strips)
+
     def _overlay_toggled(self) -> None:
         self.viewer.set_overlay_visible(self.act_fill.isChecked(), self.act_outline.isChecked())
 
@@ -398,6 +484,7 @@ class MainWindow(QMainWindow):
             self.overlays.invalidate()
         self._overlay_frame = None
         self._show_overlay()
+        self._show_strips()
 
     def _object_selected(self, oid: str | None) -> None:
         self.selected_obj = oid
@@ -433,6 +520,7 @@ class MainWindow(QMainWindow):
             if params["frame"] == self.frame:
                 self._overlay_frame = None
                 self._show_overlay()
+            self._strips_later.start()
         elif method == "progress":
             self._show_job(params)
 
@@ -456,6 +544,8 @@ class MainWindow(QMainWindow):
         self._set_engine_state(f"lost ({why})")
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        self.playing.stop()
+        self._save_view()
         if self.loader is not None:
             self.loader.shutdown()
         if self.overlays is not None:
