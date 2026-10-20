@@ -1,0 +1,38 @@
+"""App entry: `sam3roto [PROJECT.s3r]` (PRD 4, 11).
+
+Development only: `--adapter fake --fake-gt gt.npz` runs the engine on synthetic ground truth
+without a GPU, as `sam3roto-cli segment` does.
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
+from PySide6.QtWidgets import QApplication
+
+from sam3roto.ui.main_window import APP_NAME, MainWindow
+from sam3roto.ui.theme import apply_dark
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="sam3roto", description=APP_NAME)
+    ap.add_argument("project", nargs="?", type=Path)
+    ap.add_argument("--adapter", choices=("sam3", "fake"), default="sam3")
+    ap.add_argument("--fake-gt", type=Path, help="development: gt.npz for the fake adapter")
+    a = ap.parse_args(argv)
+    engine_args = ["--adapter", a.adapter]
+    if a.fake_gt:
+        engine_args += ["--fake-gt", str(a.fake_gt)]
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    assert isinstance(app, QApplication)
+    app.setApplicationName(APP_NAME)
+    apply_dark(app)
+    win = MainWindow(engine_args)
+    win.show()
+    if a.project:
+        win.open_project(a.project)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

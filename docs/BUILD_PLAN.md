@@ -28,7 +28,7 @@ Rule: no code path on Linux may import `torch` or `sam3`. The engine runs on Lin
 | A8 | `export`: Cryptomatte writer (MurmurHash3 port, float conversion, manifest), decoder test, alpha writer, manifest sidecar | 10.1, 10.2 | done, merged (Nuke gizmo pick check in B6; export dialog with A11) |
 | A9 | `splines` M5 pipeline on synthetic shots: cleanup, contours, key fit, flow, solver, normal snap, re-key, smoothing, RDP, metrics; stability tests; provisional thresholds | 9, 14 | done, merged (CPU subset; real-shot exit and 0002 revisit in B4) |
 | A10 | `.rbj` writer + JSON schema + validation; Nuke and Silhouette importer code (untested in host) | 10.3-10.5 | CPU side done, merged to `main` 2026-10-14 (`.rbj` writer, schema, golden; Nuke `.nk` writer instead of an in-Nuke importer, decision 0011; Silhouette action `hosts/silhouette/sam3roto_sfx`); host round trips written, not run (B6) |
-| A11 | PySide6 UI shell against the fake engine (offscreen Qt tests) | 11 | todo |
+| A11 | PySide6 UI shell against the fake engine (offscreen Qt tests) | 11 | in progress on `m2-ui-shell` (M2 plan below) |
 | A12 | `tools/build_installer.ps1`, `installer/sam3roto.iss`, `weights.iss` drafts | 13 | todo |
 | A13 | `sam3roto.perf`: schema with field metadata, `presets.toml`, machine `settings.toml` store + migration, job snapshot + hash, VRAM estimator (pure), CLI `--preset` / `--set`, fake-engine `engine.capabilities` / `configure` / `release_gpu`, import-rules update; all CPU tests | PERFORMANCE 4-13 | done, merged (2026-10-14); real adapter release, driver version, arbiter, UI in B5a |
 | A14 | Project schema 2 + migration + fixture (`mode`, `plate.kind`, `source_colorspace`, `performance`, `reconstructions`) | PRD 8, PRD_3D 8 | done, merged (2026-10-14) |
@@ -65,6 +65,21 @@ Runs in parallel with Phase B. Never changes the Roto engine runtime or the torc
 
 Per PRD 17.2: one branch per milestone, `m<N>-<topic>`, merged to `main` when its exit criteria (or the Linux-achievable subset) pass. Phase A branches note which exit criteria remain for Phase B.
 
+## M2 plan (A11 then B5, branch `m2-ui-shell`, started 2026-10-20)
+
+Exit (PRD 15): an artist cuts out one object with corrections, entirely in the app. Chunks, each committed green; Qt tests run offscreen (`QT_QPA_PLATFORM=offscreen`, no new test dependency) against the real engine process with the fake adapter.
+
+| Chunk | Work | PRD | Status |
+| --- | --- | --- | --- |
+| M2.1 | App entry (`sam3roto` GUI script), dark theme, main window layout (toolbar, object dock, viewer, right tabs, timeline, status bar), `EngineBridge` (engine spawned off the UI thread, calls on a worker, notifications as Qt signals, engine loss detected), open project | 4, 11, FR-APP-02 (detection) | done 2026-10-20 |
+| M2.2 | `io.display` (OCIO built-in CG config pinned, Linear Rec.709 (sRGB) to sRGB - Display, Un-tone-mapped), frame loader pool and LRU proxy cache, viewer (zoom, pan, F, Home, plate px readout), model view (M) | 6, 11, FR-COL-03, FR-COL-04, NFR-02 | todo |
+| M2.3 | Mask reader (read-only `masks.sqlite`, off the UI thread), overlays (35% fill, 1 px outline), object list (swatch, name, eye, lock, badges, drag to reorder layers), timeline (ruler, in/out, strips: tracked, anchor, stale, empty, needs key; playhead; transport) | 11, FR-LAY-01, FR-LAY-05 | todo |
+| M2.4 | Tools (add point, remove point or Alt, box), prompt previews, propagate (P, Shift+P, Ctrl+P), progress and cancel (Esc), masks streaming in, undo stack, autosave and lock file | 11, FR-SEG-01, 02, 04 to 07, FR-APP-03, FR-PRJ-04 | todo |
+| M2.5 | New project dialog (pattern, range, gaps and hold, RGB source), Shot info and Color tabs, preflight panel and weights dialog, engine crash banner and restart | FR-PRJ-01 to 03, FR-COL-02, FR-APP-01, FR-APP-02 | todo |
+| M2.6 (B5) | Real engine over `AF_PIPE` on ELOT0191; the owner's hands-on test (M2 exit) | 15 | todo |
+
+Known spec gap for M2.4: undo deletes mask versions (PRD 11), but only the engine writes masks and PRD 7 has no RPC for it; decision 0012 will propose one (and how the engine's SAM session forgets an undone click) before it is built.
+
 ## Roadmap to v1.0 and v1.1
 
 Given to the owner on 2026-10-20 (session 13), on request. Estimates are in Claude Code sessions; sessions 1 to 12 (2026-10-12 to 14, about 4 a day) built M0, M1, the CPU sides of M4, M6 and M9, and M5 up to its UHD speed follow-up. Not started then: the UI, the installer, 3D mode.
@@ -87,6 +102,8 @@ Roto v1.0: about 17 to 27 sessions. B3a (LTX soft edges, 5090) is off the v1.0 p
 Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
+
+- 2026-10-20 (session 13): owner chose option (a) for UHD speed (decision 0008 approval 9); `m5-band-fields` merged to `main` after CPU 600 passed + 2 xfail, real-shot gates 5 passed, speed tests 2 passed, GPU 18 passed. M2 started on `m2-ui-shell` (plan above). M2.1 done: `sam3roto` GUI entry, dark theme, main window with PRD 11's regions, `EngineBridge` (spawn and requests off the UI thread, immediate methods on their own worker, notifications and results on the UI thread, engine loss detected), open project with Shot info; offscreen Qt tests against the fake engine. CPU 606 passed + 2 xfail.
 
 - 2026-10-20 (session 13, B4 UHD speed on `m5-band-fields`): roadmap and time frame given to the owner (section above). Step 2 done: `coverage_iou` renders at 4x only in tiles along the outline (1x fill elsewhere), pixel for pixel the whole-plate raster (oracle test with border and corner cuts, mutation-checked); 59 to 15 ms per call, whole job 1.59 to 1.77 frames/s, metrics identical. CPU 596 passed + 2 xfail. Step 3: `contours._warp` median per flow channel (69 to 18 ms, same values), 2.07 frames/s, CPU 597 passed + 2 xfail. Step 4: `solve_object(workers=)` thread pool for the per-frame work, registration ahead, both directions at once; same result for any worker count (test); 3.07 to 3.26 frames/s. CPU 600 passed + 2 xfail. Exact methods top out near 3.2 frames/s here (NFR-05 asks 10). Owner (decision 0008 approval 9): keep them, NFR-05 gated at 2K, UHD regression gate 2.5 frames/s; real-shot gates 5 passed; merge and start M2.
 

@@ -46,6 +46,9 @@ dev = [
 [project.scripts]
 sam3roto-cli = "sam3roto.cli:main"
 
+[project.gui-scripts]
+sam3roto = "sam3roto.ui.app:main"
+
 [tool.uv.sources]
 torch = [{ index = "pytorch-cu128", marker = "sys_platform == 'win32'" }]
 torchvision = [{ index = "pytorch-cu128", marker = "sys_platform == 'win32'" }]
