@@ -65,11 +65,30 @@ Runs in parallel with Phase B. Never changes the Roto engine runtime or the torc
 
 Per PRD 17.2: one branch per milestone, `m<N>-<topic>`, merged to `main` when its exit criteria (or the Linux-achievable subset) pass. Phase A branches note which exit criteria remain for Phase B.
 
+## Roadmap to v1.0 and v1.1
+
+Given to the owner on 2026-10-20 (session 13), on request. Estimates are in Claude Code sessions; sessions 1 to 12 (2026-10-12 to 14, about 4 a day) built M0, M1, the CPU sides of M4, M6 and M9, and M5 up to its UHD speed follow-up. Not started then: the UI, the installer, 3D mode.
+
+| Order | Work | Sessions | Needs from the owner or outside |
+| --- | --- | --- | --- |
+| 1 | M5 finish: UHD spline speed (B4 follow-up, `m5-band-fields`) | 1 to 2 | nothing |
+| 2 | M2 UI (A11 against the fake engine, then B5 with the real engine over `AF_PIPE`), stability report | 6 to 9 | the owner's hands-on test (exit: an artist cuts out one object in the app) |
+| 3 | M3 partition and layers, NFR-06 check | 2 to 3 | nothing (A4500 is enough) |
+| 4 | M4 finish: export dialog, name freezing | 1 | overscan decision (PRD 16) |
+| 5 | M9 wiring (B5a): Performance tab and HUD, arbiter, VRAM preflight | 2 to 3 | RTX 5090 for its profile (half a session) |
+| 6 | M6 host round trips (B6) | 1 to 2 | Nuke and Silhouette 2026 installed and licensed on a GPU box |
+| 7 | M7 installer (A12, B7) | 2 to 3 | weights share path, code-signing cert or not, install default, a clean machine and a non-developer |
+| 8 | M8 pilot, fixes, v1.0 tag | 2 to 4 | three pilot shots, pilot artists, dates |
+
+Roto v1.0: about 17 to 27 sessions. B3a (LTX soft edges, 5090) is off the v1.0 path unless the owner wants soft edges in v1.0. 3D v1.1: C1 (CPU, about 2, any time), C0 on the 5090 (2 to 4, highest risk: pytorch3d, kaolin, spconv, gsplat on Windows sm_120; the WSL2 fallback adds about a week), C2 to C5 (8 to 12): about 12 to 18 sessions after the 5090 arrives. Time frame at 3 to 4 sessions a day: Roto feature-complete early to mid November 2026, v1.0 late November after the pilot; at 1 to 2 a day, mid-December. 3D: 2 to 4 weeks from the 5090's arrival.
+
 ## Handoff log
 
 Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
+
+- 2026-10-20 (session 13, B4 UHD speed on `m5-band-fields`): roadmap and time frame given to the owner (section above). Step 2 done: `coverage_iou` renders at 4x only in tiles along the outline (1x fill elsewhere), pixel for pixel the whole-plate raster (oracle test with border and corner cuts, mutation-checked); 59 to 15 ms per call, whole job 1.59 to 1.77 frames/s, metrics identical. CPU 596 passed + 2 xfail. Next: step 3 (`contours._warp`).
 
 - 2026-10-14 (end of session 12, paused by the owner; B4 UHD speed on `m5-band-fields`): whole-job bench `spline_bench.solve_case` (person-sized UHD crop, flows precomputed): 1.59 frames/s against NFR-05's 10, time spread over tracking (IoU checks, registration, distance fields, cleanup), region tracking and smoothing. Step 1 done: band-limited temporal smoothing, exact on thresholds and near edges (oracle test). Next steps in HANDOFF "UHD spline speed". CPU 590 passed + 2 xfail.
 
