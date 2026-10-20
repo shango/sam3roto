@@ -73,7 +73,7 @@ Exit (PRD 15): an artist cuts out one object with corrections, entirely in the a
 | --- | --- | --- | --- |
 | M2.1 | App entry (`sam3roto` GUI script), dark theme, main window layout (toolbar, object dock, viewer, right tabs, timeline, status bar), `EngineBridge` (engine spawned off the UI thread, calls on a worker, notifications as Qt signals, engine loss detected), open project | 4, 11, FR-APP-02 (detection) | done 2026-10-20 |
 | M2.2 | `io.display` (OCIO built-in CG config pinned, Linear Rec.709 (sRGB) to sRGB - Display, Un-tone-mapped), frame loader pool and LRU proxy cache, viewer (zoom, pan, F, Home, plate px readout), model view (M) | 6, 11, FR-COL-03, FR-COL-04, NFR-02 | done 2026-10-20 |
-| M2.3 | Mask reader (read-only `masks.sqlite`, off the UI thread), overlays (35% fill, 1 px outline), object list (swatch, name, eye, lock, badges, drag to reorder layers), timeline (ruler, in/out, strips: tracked, anchor, stale, empty, needs key; playhead; transport) | 11, FR-LAY-01, FR-LAY-05 | todo |
+| M2.3 | Mask reader (read-only `masks.sqlite`, off the UI thread), overlays (35% fill, 1 px outline), object list (swatch, name, eye, lock, badges, drag to reorder layers), timeline (ruler, in/out, strips: tracked, anchor, stale, empty, needs key; playhead; transport) | 11, FR-LAY-01, FR-LAY-05 | masks and object list done 2026-10-20 (M2.3a); timeline next (M2.3b) |
 | M2.4 | Tools (add point, remove point or Alt, box), prompt previews, propagate (P, Shift+P, Ctrl+P), progress and cancel (Esc), masks streaming in, undo stack, autosave and lock file | 11, FR-SEG-01, 02, 04 to 07, FR-APP-03, FR-PRJ-04 | todo |
 | M2.5 | New project dialog (pattern, range, gaps and hold, RGB source), Shot info and Color tabs, preflight panel and weights dialog, engine crash banner and restart | FR-PRJ-01 to 03, FR-COL-02, FR-APP-01, FR-APP-02 | todo |
 | M2.6 (B5) | Real engine over `AF_PIPE` on ELOT0191; the owner's hands-on test (M2 exit) | 15 | todo |
@@ -102,6 +102,8 @@ Roto v1.0: about 17 to 27 sessions. B3a (LTX soft edges, 5090) is off the v1.0 p
 Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
+
+- 2026-10-20 (session 13, M2.3a on `m2-ui-shell`): `MaskStore.reader` (read-only connection, the UI never writes masks; works after the engine closed the WAL file), `frame_states` and `frame_masks` (store tests first); overlays (`ui.overlays`: fill at 35%, front object on top, cosmetic 1 px outlines in plate px, built on a worker with per-frame invalidation on `mask_ready`); object list (`ui.objects`: swatch, name with unique rename, Show, Lock, drag to reorder, saved to `project.json` at once); Mask fill and Mask outline toggles; check boxes styled for the dark theme. Checked on ELOT0191 b3mix (person and three headrests). CPU 621 passed + 2 xfail.
 
 - 2026-10-20 (session 13, M2.2 on `m2-ui-shell`): `io.display` (OCIO built-in `cg-config-v2.2.0_aces-v1.3_ocio-v2.4`, Linear Rec.709 (sRGB) to sRGB - Display, Un-tone-mapped: the piecewise sRGB encoding within 1/255), `io.frame_cache` (LRU by bytes), `ui.frames.FrameLoader` (PRF-G12 threads, PRF-G13 budget, PRF-G14 proxy size; the frame on screen overtakes prefetches), `ui.viewer.Viewer` (plate px scene, zoom, middle-button pan, F, Home), model view (M), Left/Right stepping, plate px readout; checked visually on ELOT0191 with `tools/ui_snapshot.py`. CPU 615 passed + 2 xfail.
 

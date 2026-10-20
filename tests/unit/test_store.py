@@ -81,6 +81,43 @@ def test_second_connection_reads_while_open(tmp_path: Path) -> None:
     reader.close()
 
 
+def test_ui_reader_reads_and_never_writes(tmp_path: Path) -> None:
+    """PRD 4 and 8: the engine is the only writer; the UI reads through its own read-only
+    connection, also after the engine closed the WAL database, and while it writes."""
+    import sqlite3
+
+    path = tmp_path / "m.sqlite"
+    assert MaskStore.reader(path) is None  # nothing written yet
+    writer = MaskStore(path)
+    writer.put_frame(1, {"a": _mask()}, "prompt", writer.start_job("prompt"))
+    reader = MaskStore.reader(path)
+    assert reader is not None and reader.get("a", 1) is not None
+    writer.put_frame(2, {"a": _mask()}, "prompt", writer.start_job("prompt"))
+    assert reader.frames("a") == [1, 2]
+    with pytest.raises(sqlite3.OperationalError):
+        reader.mark_stale()
+    reader.close()
+    writer.close()
+    again = MaskStore.reader(path)  # the engine has closed: no -wal or -shm left
+    assert again is not None and again.frames("a") == [1, 2]
+    again.close()
+
+
+def test_frame_states_and_frame_masks_use_current_versions(store: MaskStore) -> None:
+    """Timeline strips (PRD 11) and overlays read one query each."""
+    j = store.start_job("propagate")
+    store.put_frame(1, {"a": _mask(), "b": np.zeros((30, 40), bool)}, "propagate", j)
+    store.put_frame(2, {"a": _mask(x0=8)}, "propagate", j)
+    store.mark_stale()
+    store.put_frame(2, {"a": _mask(x0=9)}, "prompt", store.start_job("prompt"))
+    states = store.frame_states()
+    assert states == {"a": {1: (150, True), 2: (150, False)}, "b": {1: (0, True)}}
+    assert store.frame_states(["b"]) == {"b": {1: (0, True)}}
+    got = store.frame_masks(2, ["a", "b", "c"])
+    assert list(got) == ["a"]
+    np.testing.assert_array_equal(got["a"], _mask(x0=9))
+
+
 def test_bad_source(store: MaskStore) -> None:
     with pytest.raises(ValueError):
         store.put_frame(1, {"a": _mask()}, "magic", "j")

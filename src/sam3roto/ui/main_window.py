@@ -25,7 +25,6 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
     QMainWindow,
     QMenu,
     QProgressBar,
@@ -44,6 +43,8 @@ from sam3roto.perf.schema import keys_for
 from sam3roto.perf.store import effective, load_machine
 from sam3roto.ui.bridge import EngineBridge
 from sam3roto.ui.frames import MODEL, PLATE, FrameLoader
+from sam3roto.ui.objects import ObjectList
+from sam3roto.ui.overlays import MaskOverlays
 from sam3roto.ui.viewer import Viewer
 
 APP_NAME = "SAM 3 Roto"
@@ -70,6 +71,9 @@ class MainWindow(QMainWindow):
         self.session: dict[str, Any] | None = None  # session.open result
         self.bridge: EngineBridge | None = None
         self.loader: FrameLoader | None = None
+        self.overlays: MaskOverlays | None = None
+        self.selected_obj: str | None = None
+        self._overlay_frame: int | None = None  # frame whose masks the viewer shows
         self.frame = 0
         self.setWindowTitle(APP_NAME)
         self.resize(1600, 1000)
@@ -105,6 +109,12 @@ class MainWindow(QMainWindow):
         self.act_model_view = self._action(view, "&Model view", "M", self._show_frame)
         self.act_model_view.setCheckable(True)  # FR-COL-03: the frames SAM receives
         self.act_model_view.setEnabled(False)
+        view.addSeparator()
+        self.act_fill = self._action(view, "Mask &fill", "", self._overlay_toggled)
+        self.act_outline = self._action(view, "Mask &outline", "", self._overlay_toggled)
+        for act in (self.act_fill, self.act_outline):
+            act.setCheckable(True)
+            act.setChecked(True)
         view.addSeparator()
         self._action(view, "&Fit", "F", lambda: self.viewer.fit())
         self._action(view, "&Actual pixels", "Home", lambda: self.viewer.one_to_one())
@@ -170,8 +180,9 @@ class MainWindow(QMainWindow):
             w.setEnabled(False)
 
     def _build_docks(self) -> None:
-        self.objects = QListWidget()
-        self.objects.setObjectName("objects")
+        self.objects = ObjectList()
+        self.objects.changed.connect(self._objects_changed)
+        self.objects.current.connect(self._object_selected)
         left = QDockWidget("Objects", self)
         left.setObjectName("objects_dock")
         left.setWidget(self.objects)
@@ -245,6 +256,7 @@ class MainWindow(QMainWindow):
         self.session = None
         self.setWindowTitle(f"{folder.name} - {APP_NAME}")
         self._show_shot_info()
+        self.objects.set_objects(self.project)
         self._start_viewer()
         params = {"project": str(folder)}
         if self.bridge is None:
@@ -310,6 +322,13 @@ class MainWindow(QMainWindow):
             self.project.plate, cache, int(eff["loader_threads"]), eff["proxy_resolution"], self
         )
         self.loader.ready.connect(self._frame_loaded)
+        if self.overlays is not None:
+            self.overlays.shutdown()
+        assert self.folder is not None
+        plate_size = (self.project.plate.width, self.project.plate.height)
+        self.overlays = MaskOverlays(self.folder / "masks.sqlite", plate_size, self)
+        self.overlays.ready.connect(self._overlay_ready)
+        self._overlay_frame = None
         self.loader.failed.connect(self._frame_failed)
         self.act_model_view.setChecked(False)
         self.act_model_view.setEnabled(False)
@@ -340,6 +359,48 @@ class MainWindow(QMainWindow):
         if img is not None:
             self.viewer.show_image(img, self._image_area(kind))
         self.loader.prefetch(kind, range(self.frame + 1, self.frame + 1 + PREFETCH))
+        self._show_overlay()
+
+    # Masks and objects --------------------------------------------------------------
+
+    def styles(self) -> list[tuple[str, str]]:
+        """(object, colour) of the visible objects, back to front (front drawn last)."""
+        assert self.project is not None
+        objs = {o.id: o for o in self.project.objects}
+        order = [objs[i] for i in reversed(self.project.layer_order) if i in objs]
+        return [(o.id, o.color) for o in order if o.visible]
+
+    def _show_overlay(self) -> None:
+        if self.overlays is None or self.project is None:
+            return
+        ov = self.overlays.get(self.frame, self.styles())
+        if ov is not None:
+            self.viewer.set_overlay(ov.fill, ov.outlines)
+            self._overlay_frame = self.frame
+        elif self._overlay_frame != self.frame:  # never another frame's masks
+            self.viewer.set_overlay(None, [])
+            self._overlay_frame = None
+
+    def _overlay_ready(self, frame: int) -> None:
+        if frame == self.frame:
+            self._show_overlay()
+
+    def _overlay_toggled(self) -> None:
+        self.viewer.set_overlay_visible(self.act_fill.isChecked(), self.act_outline.isChecked())
+
+    def _objects_changed(self) -> None:
+        """Names, visibility, lock or layer order edited in the list: saved at once."""
+        if self.project is None or self.folder is None:
+            return
+        self.objects.apply_to(self.project)
+        self.project.save(self.folder)
+        if self.overlays is not None:
+            self.overlays.invalidate()
+        self._overlay_frame = None
+        self._show_overlay()
+
+    def _object_selected(self, oid: str | None) -> None:
+        self.selected_obj = oid
 
     def _image_area(self, kind: str) -> QRectF:
         """Where the image lies on the plate: the data window for plate frames (inside the
@@ -366,7 +427,13 @@ class MainWindow(QMainWindow):
     # Engine events ----------------------------------------------------------------
 
     def _on_notify(self, method: str, params: dict[str, Any]) -> None:
-        if method == "progress":
+        if method == "mask_ready":
+            if self.overlays is not None:
+                self.overlays.invalidate([params["frame"]])
+            if params["frame"] == self.frame:
+                self._overlay_frame = None
+                self._show_overlay()
+        elif method == "progress":
             self._show_job(params)
 
     def _show_job(self, p: dict[str, Any]) -> None:
@@ -391,6 +458,8 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:
         if self.loader is not None:
             self.loader.shutdown()
+        if self.overlays is not None:
+            self.overlays.shutdown()
         if self.bridge is not None:
             self.bridge.shutdown()
             self.bridge = None

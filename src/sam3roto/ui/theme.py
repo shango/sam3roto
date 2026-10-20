@@ -21,6 +21,19 @@ _ROLES = {
 }
 
 
+# Fusion draws item check boxes with the window colour, nearly invisible on the dark base:
+# an explicit border, filled when on (the object list's Show and Lock columns).
+STYLE = """
+QTreeView::indicator, QListView::indicator {
+    width: 12px; height: 12px; border: 1px solid #8a8a8a; border-radius: 2px;
+    background: #242424;
+}
+QTreeView::indicator:checked, QListView::indicator:checked {
+    background: #c78a2c; border-color: #e0a64a;
+}
+"""
+
+
 def apply_dark(app: QApplication) -> None:
     app.setStyle("Fusion")
     pal = QPalette()
@@ -29,3 +42,4 @@ def apply_dark(app: QApplication) -> None:
     for role in (QPalette.ColorRole.Text, QPalette.ColorRole.ButtonText):
         pal.setColor(QPalette.ColorGroup.Disabled, role, QColor("#6e6e6e"))
     app.setPalette(pal)
+    app.setStyleSheet(STYLE)

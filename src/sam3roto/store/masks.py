@@ -58,13 +58,24 @@ def _now() -> str:
 
 
 class MaskStore:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, readonly: bool = False) -> None:
         self.path = path
+        if readonly:  # the UI's connection: SQLite refuses every write on it
+            uri = path.resolve().as_uri() + "?mode=ro"
+            self.db = sqlite3.connect(
+                uri, uri=True, timeout=30.0, isolation_level=None, check_same_thread=False
+            )
+            return
         # One thread at a time (engine worker, then main thread on close); sqlite is serialized.
         self.db = sqlite3.connect(path, timeout=30.0, isolation_level=None, check_same_thread=False)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
+
+    @classmethod
+    def reader(cls, path: Path) -> "MaskStore | None":
+        """A read-only connection (the UI), or None until the engine has created the file."""
+        return cls(path, readonly=True) if path.exists() else None
 
     def close(self) -> None:
         self.db.close()
@@ -186,6 +197,30 @@ class MaskStore:
             bool(stale),
             logits_blob.decode(blob) if blob is not None else None,
         )
+
+    def frame_states(
+        self, objs: Iterable[str] | None = None
+    ) -> dict[str, dict[int, tuple[int, bool]]]:
+        """{obj: {frame: (area, stale)}} of the current versions (timeline strips)."""
+        keep = None if objs is None else set(objs)
+        out: dict[str, dict[int, tuple[int, bool]]] = {}
+        for obj, frame, area, stale in self.db.execute(
+            "SELECT m.obj, m.frame, m.area, m.stale FROM masks m JOIN"
+            " (SELECT obj, frame, MAX(version) AS v FROM masks GROUP BY obj, frame) c"
+            " ON m.obj = c.obj AND m.frame = c.frame AND m.version = c.v"
+        ):
+            if keep is None or obj in keep:
+                out.setdefault(obj, {})[frame] = (area, bool(stale))
+        return out
+
+    def frame_masks(self, frame: int, objs: Iterable[str]) -> dict[str, np.ndarray]:
+        """Current masks on `frame` of those of `objs` that have one, in `objs` order."""
+        out: dict[str, np.ndarray] = {}
+        for obj in objs:
+            rec = self.get(obj, frame)
+            if rec is not None:
+                out[obj] = rec.mask
+        return out
 
     def frames(self, obj: str) -> list[int]:
         rows = self.db.execute(
