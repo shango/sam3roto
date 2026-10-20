@@ -1,9 +1,13 @@
 """Stage 4 tracker internals (PRD 9) and spline solve throughput (NFR-05)."""
 
+import os
+import tomllib
+from pathlib import Path
+
 import numpy as np
 import pytest
 from scipy import ndimage
-from spline_bench import Case, run
+from spline_bench import Case, run, solve_case
 
 from sam3roto.splines.flow import sample
 from sam3roto.splines.track import ECC_MAX_PX, FRAME_PAD, register_silhouette, signed_distance
@@ -52,6 +56,17 @@ def test_spline_solve_throughput_at_2k() -> None:
     r = run(Case("car", "rotate", True, 24, width=2048, height=1080))
     assert r.points <= 32
     assert r.fps >= 10.0, f"{r.fps:.1f} fps"
+
+
+@pytest.mark.slow
+def test_spline_job_throughput_person_sized_at_uhd() -> None:
+    """NFR-05 at UHD (decision 0008 item 8): the whole spline job on a person-sized shape in a
+    UHD crop, with threads in the solve, keeps the speed measured on the dev box."""
+    gate = tomllib.loads((Path(__file__).parents[1] / "thresholds.toml").read_text())["speed"]
+    case = Case("blob", "wobble", True, 24, key=12, width=1800, height=2048)
+    fps, shapes = solve_case(case, radius=750, workers=min(8, os.cpu_count() or 1))
+    assert len(shapes) == 1 and shapes[0].point_count <= 32
+    assert fps >= gate["uhd_person_fps"], f"{fps:.2f} frames/s"
 
 
 @pytest.mark.parametrize("size", [200, 1400])  # registered at full size, and downscaled

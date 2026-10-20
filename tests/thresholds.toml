@@ -16,6 +16,15 @@ rotate_noise_slide_p95 = 3.6   # px (max 3.01, median 1.84; was 5.5)
 iou_mean = 0.95                # PRD 9 gate
 iou_min = 0.90                 # PRD 9 gate
 
+[speed]
+# NFR-05 at UHD (decision 0008 item 8; owner 2026-10-20 kept NFR-05's 10 frames/s for 2K
+# shapes and asked for a regression gate at the speed reached for person-sized UHD shapes):
+# the whole spline job (`tools/spline_bench.py` `solve_case`: blob of radius 750 px wobbling
+# with SAM-like edge noise, 24 frames, key frame 12, 1800x2048 crop of a UHD plate) with
+# min(8, cores) threads in the solve. Measured 3.15 to 3.26 frames/s on the 8 vCPU EPYC 7543P
+# box (session 13); about 20% margin. Machine-dependent: measured on the dev box.
+uhd_person_fps = 2.5
+
 [real]
 # Real SAM 3.1 masks, rigid unoccluded objects, key frame 1121, decision 0008 items 4 and 9:
 # ELOT0191 headrest 3 and ELOT0138 refrigerator, microwave and pressure cooker. Measured
