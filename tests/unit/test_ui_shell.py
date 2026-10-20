@@ -130,6 +130,15 @@ def test_open_project_starts_the_engine_and_session(
     wait_until(lambda: win.session is not None)
     assert win.engine_state.text() == f"Engine: ready, {FRAMES} frames"
     assert win.propagate_btn.isEnabled()
+    # The real adapter loads SAM 3.1 in the background: the status bar says so (M2.6).
+    win._engine_status({"state": "loading", "model": "sam3.1"}, None)
+    assert win.engine_state.text() == f"Engine: loading sam3.1, {FRAMES} frames"
+    assert win._load_poll.isActive()
+    win._engine_status({"state": "ready", "model": "sam3.1", "gpu": "NVIDIA RTX A4500"}, None)
+    assert win.engine_state.text() == f"Engine: ready, {FRAMES} frames, sam3.1 on NVIDIA RTX A4500"
+    assert not win._load_poll.isActive()
+    win._engine_status({"state": "error", "error": "E_WEIGHTS: not found"}, None)
+    assert win.engine_state.text() == "Engine: the model did not load: E_WEIGHTS: not found"
     shown = {k: v.text() for k, v in win.shot_values.items()}
     assert {"Plate", "Frames", "Resolution", "Exposure gain"} <= shown.keys()
     assert shown["Frames"] == f"1001-{1000 + FRAMES} ({FRAMES})"

@@ -77,6 +77,7 @@ from sam3roto.ui.undo import (
     set_layer_state,
 )
 from sam3roto.ui.viewer import Marker, Viewer
+from sam3roto.ui.watchdog import Watchdog
 from sam3roto.ui.weights import WeightsDialog
 from sam3roto.ui.worker import Worker
 
@@ -137,6 +138,7 @@ class MainWindow(QMainWindow):
         self._recoloring = False  # a Color tab change is on its way (decision 0013)
         self._recolor_marked = 0  # masks it flagged stale
         self._work = Worker(self, name="window")  # file reads the window waits for
+        self.watchdog: Watchdog | None = None  # NFR-01, development builds (`app.py`)
         self.autosave = QTimer(self)
         self.autosave.setInterval(AUTOSAVE_MS)
         self.autosave.timeout.connect(self._autosave)
@@ -148,6 +150,9 @@ class MainWindow(QMainWindow):
         self._strips_later.setSingleShot(True)
         self._strips_later.setInterval(250)
         self._strips_later.timeout.connect(self._refresh_strips)
+        self._load_poll = QTimer(self)  # engine.status while SAM 3.1 loads
+        self._load_poll.setInterval(1000)
+        self._load_poll.timeout.connect(self._poll_engine)
         self.frame = 0
         self.setWindowTitle(APP_NAME)
         self.resize(1600, 1000)
@@ -453,6 +458,7 @@ class MainWindow(QMainWindow):
             return
         self.session = result
         self._set_engine_state(f"ready, {result['frame_count']} frames")
+        self._poll_engine()
         for w in self._session_widgets:
             w.setEnabled(True)
         if why == "restart":
@@ -761,6 +767,33 @@ class MainWindow(QMainWindow):
         else:
             self._show_banner(f"The engine stopped ({why}). Saved masks are kept. Restarting...")
             QTimer.singleShot(0, self.restart_engine)
+
+    def _poll_engine(self) -> None:
+        """The status bar says when SAM 3.1 is still loading (20 to 30 s after the engine
+        starts; the first prompt waits for it) and on which GPU it runs once it has."""
+        if self.bridge is None or self.session is None:
+            self._load_poll.stop()
+            return
+        self.bridge.call("engine.status", None, self._engine_status)
+
+    def _engine_status(self, r: Any, err: BaseException | None) -> None:
+        if err is not None or not isinstance(r, dict) or self.session is None:
+            self._load_poll.stop()
+            return
+        n = self.session["frame_count"]
+        state = r.get("state", "ready")
+        if state == "loading":
+            self._set_engine_state(f"loading {r.get('model', 'the model')}, {n} frames")
+            if not self._load_poll.isActive():
+                self._load_poll.start()
+            return
+        self._load_poll.stop()
+        if state == "error":
+            self._set_engine_state(f"the model did not load: {r.get('error', '')}")
+            return
+        gpu = r.get("gpu")
+        on = f", {r.get('model')} on {gpu}" if gpu and gpu != "none" else ""
+        self._set_engine_state(f"ready, {n} frames{on}")
 
     def _show_banner(self, text: str) -> None:
         self.last_message = text
@@ -1185,7 +1218,10 @@ class MainWindow(QMainWindow):
         self.playing.stop()
         self.autosave.stop()
         self._strips_later.stop()
+        self._load_poll.stop()
         self._work.shutdown()
+        if self.watchdog is not None:
+            self.watchdog.stop()
         self._save_view()
         if self.loader is not None:
             self.loader.shutdown()
