@@ -7,13 +7,11 @@ ticked. Create builds the project as `sam3roto-cli new` does (it reads sample fr
 the shot-wide exposure, on a worker) and emits `created` with the new folder.
 """
 
-from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -35,6 +33,7 @@ from sam3roto.io.exr import probe
 from sam3roto.io.new_project import MAX_VERIFIED_FRAMES, create_project
 from sam3roto.io.sequence import Sequence, SequenceError, pattern_from_file, scan, shot_name
 from sam3roto.perf.schema import control
+from sam3roto.ui.worker import Worker
 
 WARN = "#E69F00"
 
@@ -61,30 +60,6 @@ def scan_plate(pattern: str) -> PlateScan:
     )
 
 
-class _Worker(QObject):
-    """Runs one function at a time off the UI thread; the result comes back on it."""
-
-    _done = Signal(object, object, object)  # callback, result, error
-
-    def __init__(self, parent: QObject) -> None:
-        super().__init__(parent)
-        self.pool = ThreadPoolExecutor(1, thread_name_prefix="new-project")
-        self._done.connect(self._deliver)  # a bound slot: queued to the UI thread
-
-    def _deliver(self, done: Callable[[Any, BaseException | None], None], r: Any, e: Any):
-        done(r, e)
-
-    def run(self, fn: Callable[[], Any], done: Callable[[Any, BaseException | None], None]):
-        def job() -> None:
-            try:
-                result, err = fn(), None
-            except Exception as e:  # shown in the dialog, never raised into Qt
-                result, err = None, e
-            self._done.emit(done, result, err)
-
-        self.pool.submit(job)
-
-
 class NewProjectDialog(QDialog):
     created = Signal(object)  # Path of the new project folder
 
@@ -95,7 +70,7 @@ class NewProjectDialog(QDialog):
         self.setMinimumWidth(640)
         self.plate: PlateScan | None = None
         self.creating = False
-        self._worker = _Worker(self)
+        self._worker = Worker(self, name="new-project")
         self._scan_later = QTimer(self)  # typing a pattern rescans at most every 300 ms
         self._scan_later.setSingleShot(True)
         self._scan_later.setInterval(300)
@@ -272,5 +247,5 @@ class NewProjectDialog(QDialog):
 
     def done(self, result: int) -> None:
         """Closing the dialog: a scan or creation still queued is dropped."""
-        self._worker.pool.shutdown(wait=False, cancel_futures=True)
+        self._worker.shutdown()
         super().done(result)

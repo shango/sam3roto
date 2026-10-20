@@ -29,6 +29,8 @@ def main(argv: list[str] | None = None) -> int:
     apply_dark(app)
     win = MainWindow(engine_args)
     win.show()
+    if a.adapter != "fake":  # FR-APP-01; the development engine needs no GPU or weights
+        win.preflight_on_launch()
     if a.project:
         win.open_project(a.project)
     return app.exec()

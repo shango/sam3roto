@@ -24,9 +24,12 @@ def make_adapter(a: argparse.Namespace, settings: dict[str, Any] | None = None) 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="sam3roto.engine")
-    ap.add_argument("--address", required=True)
-    ap.add_argument("--family", required=True)
-    ap.add_argument("--authkey", required=True)
+    ap.add_argument("--address")
+    ap.add_argument("--family")
+    ap.add_argument("--authkey")
+    ap.add_argument(
+        "--preflight", action="store_true", help="print a CUDA report as JSON and exit (FR-APP-01)"
+    )
     ap.add_argument("--adapter", choices=("sam3", "fake"), default="sam3")
     ap.add_argument(
         "--chunk-len", type=int, help="development and tests: any window size, over --settings"
@@ -36,6 +39,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fake-delay", type=float, default=0.0, help="seconds per frame")
     ap.add_argument("--fake-oom-over", type=int, help="simulate OOM above this window size")
     a = ap.parse_args(argv)
+    if a.preflight:
+        from sam3roto.engine.preflight import report
+
+        print(json.dumps(report(a.adapter)), flush=True)
+        return 0
+    if not (a.address and a.family and a.authkey):
+        ap.error("--address, --family and --authkey are required")
     logging.basicConfig(
         level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(message)s"
     )

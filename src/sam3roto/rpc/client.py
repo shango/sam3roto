@@ -4,6 +4,7 @@ A reader thread routes responses to waiting callers and notifications to `on_not
 The Qt UI wraps this in a QThread and re-emits notifications as signals.
 """
 
+import json
 import subprocess
 import sys
 import threading
@@ -92,6 +93,26 @@ class EngineProcess:
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait()
+
+
+def engine_preflight(engine_args: list[str] | None = None, timeout: float = 120.0):
+    """The engine's CUDA report (`python -m sam3roto.engine --preflight`, FR-APP-01): what
+    `core.preflight.cuda_check` reads. A failure to run it is reported as `error`."""
+    cmd = [sys.executable, "-m", "sam3roto.engine", "--preflight", *(engine_args or [])]
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+    try:
+        out = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout, creationflags=flags
+        )
+        lines = out.stdout.strip().splitlines()
+        if out.returncode != 0 or not lines:
+            tail = (out.stderr or "").strip().splitlines()[-1:] or [f"exit code {out.returncode}"]
+            return {"error": f"the engine did not start: {tail[0]}"}
+        return dict(json.loads(lines[-1]))
+    except subprocess.TimeoutExpired:
+        return {"error": f"the engine did not answer within {timeout:.0f} s"}
+    except (OSError, ValueError) as e:
+        return {"error": f"the engine did not start: {e}"}
 
 
 def spawn_engine(

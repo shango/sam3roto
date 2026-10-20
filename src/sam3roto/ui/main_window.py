@@ -54,12 +54,14 @@ from sam3roto.io.frame_cache import FrameCache
 from sam3roto.io.model_frames import ModelFrames
 from sam3roto.perf.schema import keys_for
 from sam3roto.perf.store import effective, load_machine
+from sam3roto.rpc.protocol import RpcError
 from sam3roto.ui import view_state
 from sam3roto.ui.bridge import Done, EngineBridge
 from sam3roto.ui.frames import MODEL, PLATE, FrameLoader
 from sam3roto.ui.new_project import NewProjectDialog
 from sam3roto.ui.objects import ObjectList
 from sam3roto.ui.overlays import MaskOverlays
+from sam3roto.ui.preflight import Checks, PreflightPanel
 from sam3roto.ui.timeline import Strip, TimelinePanel, strip_states
 from sam3roto.ui.undo import (
     UNDO_LIMIT,
@@ -72,6 +74,7 @@ from sam3roto.ui.undo import (
     set_layer_state,
 )
 from sam3roto.ui.viewer import Marker, Viewer
+from sam3roto.ui.weights import WeightsDialog
 
 APP_NAME = "SAM 3 Roto"
 TOOLS = ("select", "add_point", "remove_point", "box")
@@ -119,6 +122,10 @@ class MainWindow(QMainWindow):
         self._layers: dict[str, Any] = {}  # layer state after the last edit (LayerStep)
         self.last_message = ""  # the last status or warning text (tests read it)
         self._restarted_at: float | None = None  # monotonic time of the last engine restart
+        self.preflight_checks = Checks(self.engine_args)  # FR-APP-01; tests swap it
+        self.preflight: PreflightPanel | None = None
+        self._weights_failed = False  # the engine refused to load the weights (E_WEIGHTS)
+        self._weights_dialog: WeightsDialog | None = None
         self.autosave = QTimer(self)
         self.autosave.setInterval(AUTOSAVE_MS)
         self.autosave.timeout.connect(self._autosave)
@@ -201,6 +208,9 @@ class MainWindow(QMainWindow):
         view.addSeparator()
         self._action(view, "Set &in point", "I", lambda: self._set_range(self.frame, None))
         self._action(view, "Set &out point", "O", lambda: self._set_range(None, self.frame))
+        help_menu = self.menuBar().addMenu("&Help")
+        self.act_preflight = self._action(help_menu, "&Preflight check...", "", self.show_preflight)
+        self.act_weights = self._action(help_menu, "&Weights setup...", "", self.setup_weights)
 
     def _action(self, menu: QMenu, text: str, key: str, slot: Any) -> QAction:
         act = QAction(text, self)
@@ -744,6 +754,62 @@ class MainWindow(QMainWindow):
             lambda r, e: self._session_opened(r, e, restarted=True),
         )
 
+    # Preflight and weights (FR-APP-01) -------------------------------------------------
+
+    def preflight_on_launch(self) -> PreflightPanel:
+        """Run the checks quietly; the panel opens only when one fails."""
+        panel = self._new_preflight()
+        panel.checked.connect(self._launch_checked)
+        panel.run()
+        return panel
+
+    def _launch_checked(self, ok: bool) -> None:
+        if ok:
+            self._message("Preflight passed")
+        elif self.preflight is not None and not self.preflight.isVisible():
+            self.preflight.open()
+
+    def show_preflight(self) -> PreflightPanel:
+        """Help > Preflight check, and an engine without CUDA (E_NO_GPU)."""
+        if self.preflight is not None and self.preflight.isVisible():
+            self.preflight.raise_()
+            return self.preflight
+        panel = self._new_preflight()
+        panel.open()
+        panel.run()
+        return panel
+
+    def _new_preflight(self) -> PreflightPanel:
+        self.preflight = PreflightPanel(self.preflight_checks, self)
+        self.preflight.weights_installed.connect(self._weights_installed)
+        return self.preflight
+
+    def setup_weights(self) -> WeightsDialog:
+        """Help > Weights setup, and an engine that refused the weights (E_WEIGHTS)."""
+        if self._weights_dialog is not None and self._weights_dialog.isVisible():
+            self._weights_dialog.raise_()
+            return self._weights_dialog
+        dlg = self._weights_dialog = WeightsDialog(self)
+        dlg.installed.connect(self._weights_installed)
+        dlg.open()
+        return dlg
+
+    def _weights_installed(self, _state: Any) -> None:
+        """A running engine that refused the weights loads them again after a restart."""
+        if self._weights_failed and self.bridge is not None:
+            self._weights_failed = False
+            self.restart_engine()
+
+    def _engine_error(self, err: BaseException) -> None:
+        """PRD 7 error table: missing weights open the weights setup, no CUDA the preflight."""
+        if not isinstance(err, RpcError):
+            return
+        if err.name == "E_WEIGHTS":  # one dialog however many requests fail
+            self._weights_failed = True
+            self.setup_weights()
+        elif err.name == "E_NO_GPU" and (self.preflight is None or not self.preflight.isVisible()):
+            self.show_preflight()
+
     # Engine requests and the undo stack (decision 0012) ------------------------------
 
     def _engine_call(self, method: str, params: dict[str, Any], done: Done | None = None) -> None:
@@ -758,6 +824,7 @@ class MainWindow(QMainWindow):
             self._update_actions()
             if err is not None:
                 self._message(f"{method} failed: {err}")
+                self._engine_error(err)
             if done is not None:
                 done(result, err)
 
@@ -952,6 +1019,7 @@ class MainWindow(QMainWindow):
         if err is not None:
             self.job = None
             self._message(f"Propagate failed: {err}")
+            self._engine_error(err)
             self._update_actions()
             return
         job = result["job"]

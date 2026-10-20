@@ -27,9 +27,7 @@ How SAM 3.1 is driven (decision 0007):
   returned at their native 288x288.
 """
 
-import hashlib
 import logging
-import os
 import tempfile
 import threading
 import time
@@ -42,6 +40,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from sam3roto.core.weights import default_weights, verify
 from sam3roto.engine.adapter import AdapterOOM, Direction, FrameMasks, MaskResult
 from sam3roto.engine.sam3_compat import load_model_builder
 from sam3roto.engine.seeding import (
@@ -58,23 +57,9 @@ from sam3roto.rpc.protocol import RpcError
 
 log = logging.getLogger("sam3roto.engine.sam3")
 
-WEIGHTS_NAME = "sam3.1_multiplex.pt"
-WEIGHTS_SHA256 = "0567debeec80ba4ac6369540c6c248025283cb3ff2b92827509e57e2b3541cb6"
 MODEL_NAME = "sam3.1"
 SEED_ROUNDS = 4  # correction clicks after the seed clicks, at most
 SEED_IOU = 0.98  # stop correcting once the restart frame matches this well
-
-
-def default_weights() -> Path:
-    return Path(os.environ.get("LOCALAPPDATA", "")) / "SAM3Roto" / "models" / WEIGHTS_NAME
-
-
-def sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        while chunk := f.read(1 << 24):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 @dataclass(frozen=True)
@@ -269,7 +254,7 @@ class Sam31Adapter:
             path = self.s.weights or default_weights()
             if not path.is_file():
                 raise RpcError("E_WEIGHTS", f"SAM 3.1 weights not found: {path}")
-            if self.s.verify_sha and sha256(path) != WEIGHTS_SHA256:
+            if self.s.verify_sha and not verify(path).ok:  # hash cached by size and mtime
                 raise RpcError("E_WEIGHTS", f"SAM 3.1 weights hash mismatch: {path}")
             # PRF-G04: cap PyTorch below the free memory so running out is a clean
             # OutOfMemoryError, never a spill into system RAM (Windows driver, B2).

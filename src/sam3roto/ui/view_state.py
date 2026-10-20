@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from sam3roto.core.atomic import write_json_atomic
-from sam3roto.perf.store import app_data_dir
+from sam3roto.core.paths import app_data_dir
 
 KEEP = 50  # projects remembered
 

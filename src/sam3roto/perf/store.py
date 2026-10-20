@@ -7,7 +7,6 @@ the speed-only ones from that machine. "Custom" is not stored: a mode is Custom 
 overrides on top of its preset.
 """
 
-import os
 import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -15,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from sam3roto.core.atomic import write_text_atomic
+from sam3roto.core.paths import app_data_dir
 from sam3roto.core.project import ModePerformance, Project
 from sam3roto.perf.presets import FORCED, check_preset, preset_value
 from sam3roto.perf.schema import MODES, Control, control, for_mode
@@ -24,12 +24,6 @@ SETTINGS_VERSION = 1
 # settings.toml migrations, N -> N + 1 (working agreement 3); none yet.
 MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {}
 _KNOWN_TOP = ("schema_version", "presets", "gpu", "overrides")
-
-
-def app_data_dir() -> Path:
-    """`%LOCALAPPDATA%\\SAM3Roto` (on the Linux dev box: ~/.local/share/SAM3Roto)."""
-    base = os.environ.get("LOCALAPPDATA")
-    return (Path(base) if base else Path.home() / ".local" / "share") / "SAM3Roto"
 
 
 def settings_path() -> Path:
