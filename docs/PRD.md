@@ -79,10 +79,10 @@ The stack follows the official SAM 3 requirements: Python 3.12+, PyTorch 2.7+, a
 | Python | 3.12 (portable, bundled) | Matches sam3 |
 | PyTorch | Pinned 2.10.0 + cu128 | The sam3 README install command uses this build |
 | SAM | `facebookresearch/sam3` pinned to a commit with SAM 3.1 support | SAM 3.1 needs the latest repo code, not an older install |
-| Weights | `facebook/sam3.1` on Hugging Face, gated | Downloaded once by someone with access; mirrored internally |
+| Weights | `facebook/sam3.1` on Hugging Face, gated (manual approval by Meta) | Each artist downloads `sam3.1_multiplex.pt` by hand, as Weights setup instructs (decision 0014) |
 | Triton | `triton-windows` | Official repo has hard CUDA and Triton paths ([issue #164](https://github.com/facebookresearch/sam3/issues/164)) |
 | Optional speedups | flash-attn and cc\_torch skipped on Windows in v1 | Listed as optional in the README; revisit after M0 |
-| Network | None at runtime | Installer and weights setup work offline |
+| Network | None at runtime | Installer and weights setup work offline (Weights setup opens the Hugging Face page in the browser; the app makes no network call) |
 | License | SAM License | Commercial use allowed; ship license text and attribution |
 | Hosts | Nuke 15+ (Roto nodes in a `.nk` script written by the app), Silhouette 2025+ (`fx` Python) | Exact versions confirmed in open decisions |
 
@@ -598,7 +598,7 @@ One main window, dark theme, laid out like a compositing app so Nuke and Silhoue
 
 **Undo model (decision 0012).** A `QUndoStack` per open project, in memory only (closing the project clears it), limit 100 steps, holds commands for prompts, layer operations, settings, and propagation jobs (a cancelled job too: the frames it finished are one step). Undoing a prompt appends a `remove` line to the prompt log and hides the mask version it wrote, so the version before it shows again (`job.undo`); redoing it appends the same prompt again as a new line and shows the version again (`job.redo`). Undoing a propagation hides the mask versions that job wrote; redo is instant. Hidden versions are deleted once they can no longer be redone (`job.discard`). Undo and redo wait while a job runs (cancel it first). Undo never deletes files on disk outside `masks.sqlite` versions.
 
-**Dialogs.** New project (plate pattern, range preview, RGB source), Weights setup (a file on the internal share, progress, hash check; no Hugging Face download, the app stays offline: owner, 2026-10-20), Export (type, range, objects, coverage source, naming template, destination), Preferences (machine paths: cache root, compile cache; everything performance-related lives in the Performance tab, PERFORMANCE 11).
+**Dialogs.** New project (plate pattern, range preview, RGB source), Weights setup (decision 0014: three steps; 1. get the file: the Hugging Face page opens in the browser, an account and Meta's approval are needed; 2. put it in place: Choose file copies it in with progress, cancel and the hash checked, Install from Downloads when it is there, or Open folder to move it in by hand; 3. the file is checked as soon as the dialog is active again, then Next; no download in the app, which stays offline), Export (type, range, objects, coverage source, naming template, destination), Preferences (machine paths: cache root, compile cache; everything performance-related lives in the Performance tab, PERFORMANCE 11).
 
 ## 12. Non-functional requirements
 
@@ -667,7 +667,7 @@ The app ships as an Inno Setup 6 installer that lays down a fully pre-built Pyth
 - 3D Object mode (optional component, v1.1): the separate 3D runtime `{app}\runtime3d\` (PRD_3D 12). Its weights ship in `SAM3Roto-Weights-sam3d.exe`.
 - Post-install: launches the preflight check if the user ticks "Run SAM 3 Roto".
 
-**Model weights.** Not inside the app installer. A second, internal-only Inno package `SAM3Roto-Weights-sam3.1.exe` installs the mirrored checkpoint into `%LOCALAPPDATA%\SAM3Roto\models` with the SAM License, and is only distributed internally. The app's Weights setup dialog also installs it from a file (the internal share), copying it into the same folder. No shared read-only path and no Hugging Face download in v1 (owner, 2026-10-20). The app verifies SHA-256 on every launch (cached by file size and mtime).
+**Model weights.** Not inside the app installer and no weights installer (decision 0014, owner 2026-10-20: "user will need to download and place the file manually, as instructed"). Each artist downloads `sam3.1_multiplex.pt` from `facebook/sam3.1` on Hugging Face (an account and Meta's manual approval needed) and Weights setup puts it into `%LOCALAPPDATA%\SAM3Roto\models` (copy with hash check, or moved in by hand). The SAM License ships with the app. No shared read-only path and no download in the app in v1. The app verifies SHA-256 on every launch (cached by file size and mtime).
 
 **Uninstall and upgrade.** Uninstall removes `{app}` and host-integration blocks. It leaves models, logs, and projects unless "Remove models and logs" is ticked. Upgrades install over the old version via the fixed `AppId`; projects open in newer versions through migrations, never the reverse.
 
@@ -733,7 +733,7 @@ Realistic total: 50 to 75 focused working days for one developer with Claude Cod
 | M4 Cryptomatte and alpha | Cryptomatte writer, alpha writer, export dialog, export manifest | Decoder test passes; all layers pickable in Nuke's gizmo | 3 to 5 |
 | M5 Stable splines | Cleanup, contour tracks, key fit, flow, solver, re-key, smoothing, key reduction, metrics, stability report UI | All stability tests pass on synthetic shots; acceptable on 2 real shots | 12 to 18 |
 | M6 Host importers | `.rbj` writer + schema, Nuke `.nk` writer, Silhouette importer, round-trip tests | Round-trip IoU at least 0.99 in both hosts; artist edits imported roto without cleanup | 6 to 9 |
-| M7 Installer | Build script, `sam3roto.iss`, weights package, host-integration tasks, uninstall | Clean install, upgrade, and uninstall on a fresh workstation by a non-developer | 3 to 5 |
+| M7 Installer | Build script, `sam3roto.iss`, host-integration tasks, uninstall (no weights package: decision 0014) | Clean install, upgrade, and uninstall on a fresh workstation by a non-developer | 3 to 5 |
 | M8 Pilot and hardening | Three pilot shots, fixes, docs, v1.0 tag | Pilot notes closed or moved to v2 | 4 to 6 |
 | M9 Performance controls (v1.1) | `sam3roto.perf` schema, presets, settings storage, snapshot, estimator, Performance tab and HUD, `engine.capabilities` / `configure` / `release_gpu`, GPU arbiter, benchmark, RTX 5090 profile | All `FR-PRF-*` tests pass; estimator within 10 percent of measured peaks on the 5090 | 5 to 8 |
 | C0 to C5 3D Object mode (v1.1) | See `docs/PRD_3D.md` section 14 | See PRD_3D 14 | 26 to 42 |
@@ -762,8 +762,8 @@ The two risks most likely to move the schedule are spline stability on real foot
 | SAM API differs from README examples | Medium | Low | All calls behind `SamAdapter`; documented in M0 |
 | Silhouette scripting coordinate or version quirks | Medium | Medium | MIT reference importer; MCP round-trip tests; `.fxs` fallback |
 | Plates not truly linear sRGB | Low | Medium | Shot info shows stats; v2 OCIO input transforms |
-| Inno payload too large for a single file | Medium | Low | DiskSpanning; split weights into their own package |
-| Gated weights unavailable to the team | Low | High | One person with access mirrors them into the weights package |
+| Inno payload too large for a single file | Medium | Low | DiskSpanning (the weights are never in the installer) |
+| Gated weights unavailable to an artist (Meta approves each request by hand) | Medium | High | Weights setup installs any copy of the file (Choose file), so a copy from a colleague or a studio share works too (decision 0014) |
 | License misuse (GPL code copied, NC models) | Low | High | Rules in CLAUDE.md; dependency license check in CI (`pip-licenses`) |
 | 3D stack does not build on Windows for the RTX 5090 | High | High (3D mode only) | C0 spike first; WSL2 worker fallback (PRD_3D 15); Roto unaffected |
 | Artists pick settings that run out of VRAM | Medium | Medium | VRAM estimator gate, presets, OOM fallback policy (PERFORMANCE) |
@@ -777,7 +777,7 @@ The two risks most likely to move the schedule are spline stability on real foot
 - [ ] Are any plates ACEScg labelled as sRGB? (M0)
 - [ ] How are overscan plates handled: crop to display window or keep data window? (M4)
 - [ ] Does RotoBridge's `.rbj` spec already exist? If so, reconcile with section 10.3 (M6)
-- [ ] Internal share path for weights and installers (M7)
+- [ ] Internal share path for installers (M7; weights: decision 0014)
 - [ ] Internal code-signing certificate available? (M7)
 - [ ] Per-machine (admin) or per-user installs as the studio default (M7)
 - [ ] Pilot artist(s) and dates (M8)
@@ -799,7 +799,7 @@ sam3roto/
   hosts/
     silhouette/sam3roto_sfx/
   tools/                 make_synthetic.py, build_installer.ps1, build_runtime3d.ps1, decode_crypto.py
-  installer/             sam3roto.iss, weights.iss, assets/
+  installer/             sam3roto.iss, assets/
   tests/                 unit/, golden/, gpu/, hosts/, thresholds.toml
   pyproject.toml  uv.lock  CHANGELOG.md
 ```

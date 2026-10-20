@@ -61,7 +61,7 @@ def test_cuda_check_from_the_engine_report() -> None:
 def test_weights_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / W.WEIGHTS_NAME
     c = pf.weights_check(W.WeightsState(path, False))
-    assert c.state == pf.FAIL and "SAM3Roto-Weights-sam3.1.exe" in c.fix
+    assert c.state == pf.FAIL and "Set up weights" in c.fix
     assert str(path) in c.detail
     c = pf.weights_check(W.WeightsState(path, True, "0" * 64))
     assert c.state == pf.FAIL and "does not match" in c.detail

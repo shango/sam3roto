@@ -79,7 +79,7 @@ Never fit each frame independently.
 - Nothing is pip-installed on artist machines. No PyInstaller.
 - `sam3roto.iss`: fixed `AppId` GUID, `{autopf}\SAM3Roto`, admin with per-user override dialog, x64compatible, lzma2/ultra64 solid, `CloseApplications=yes`, `SignTool` if a cert exists, DiskSpanning if the payload is too large.
 - Optional task: Silhouette action copy (Nuke needs nothing installed: the app writes `.nk`, decision 0011).
-- Weights ship in a separate internal-only Inno package `SAM3Roto-Weights-sam3.1.exe`.
+- Weights: each artist downloads `sam3.1_multiplex.pt` from Hugging Face by hand, as Weights setup instructs (decision 0014); no weights installer, no download in the app.
 
 ## Tests (PRD section 14)
 
@@ -93,7 +93,7 @@ src/sam3roto/{core,store,io,rpc,engine,splines,export,ui,perf,recon,engine3d}/
 third_party/patches/ (vendored MV-SAM3D patches, PRD_3D 7)
 hosts/silhouette/sam3roto_sfx/
 tools/ (make_synthetic.py, build_installer.ps1, build_runtime3d.ps1, decode_crypto.py)
-installer/ (sam3roto.iss, weights.iss, assets/)
+installer/ (sam3roto.iss, assets/)
 tests/ (unit, golden, gpu, hosts, thresholds.toml)
 pyproject.toml  uv.lock  CHANGELOG.md
 ```

@@ -2,16 +2,19 @@
 
 import hashlib
 import os
+import shutil
 import time
 from pathlib import Path
 from typing import Any
 
 import pytest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QEvent, QUrl
+from PySide6.QtWidgets import QApplication, QLabel
 
 from sam3roto.core import preflight as pf
 from sam3roto.core import weights as W
 from sam3roto.rpc.protocol import RpcError
+from sam3roto.ui import weights as weights_ui
 from sam3roto.ui.main_window import MainWindow
 from sam3roto.ui.preflight import Checks, PreflightPanel
 from sam3roto.ui.weights import WeightsDialog
@@ -146,3 +149,60 @@ def test_engine_errors_open_the_right_dialog(
     assert win._weights_dialog is not None and win._weights_dialog is not dialogs[0]
     assert win._weights_dialog.isVisible()
     win.close()
+
+
+def test_weights_setup_says_where_to_get_the_file_and_where_to_put_it(
+    qapp: QApplication, share: Path, wait_until: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Decision 0014 (owner, 2026-10-20): the artist downloads the file by hand, as the
+    dialog instructs; the app opens the page in the browser and never goes online itself."""
+    opened: list[str] = []
+    monkeypatch.setattr(weights_ui, "open_url", lambda url: opened.append(url.toString()))
+    dlg = WeightsDialog()
+    dlg.show()
+    wait_until(lambda: not dlg.busy)
+    folder = W.default_weights().parent
+    label = dlg.findChild(QLabel, "weights_folder")
+    assert label is not None and label.text() == str(folder)
+    dlg.hf_btn.click()
+    assert opened == [weights_ui.HF_URL] == ["https://huggingface.co/facebook/sam3.1"]
+    assert not folder.exists()
+    dlg.folder_btn.click()  # made first, so there is somewhere to drop the file
+    assert folder.is_dir() and opened[-1] == QUrl.fromLocalFile(str(folder)).toString()
+    dlg.close()
+
+
+def test_a_file_moved_in_by_hand_is_checked_when_the_dialog_is_active_again(
+    qapp: QApplication, share: Path, wait_until: Any
+) -> None:
+    dlg = WeightsDialog()
+    dlg.show()
+    wait_until(lambda: not dlg.busy)
+    assert dlg.status.text() == "Not installed." and not dlg.next_btn.isVisible()
+    QApplication.sendEvent(dlg, QEvent(QEvent.Type.WindowActivate))  # nothing new: no check
+    assert not dlg.busy
+    W.default_weights().parent.mkdir(parents=True)
+    shutil.copyfile(share, W.default_weights())  # the artist moves it in with Explorer
+    QApplication.sendEvent(dlg, QEvent(QEvent.Type.WindowActivate))
+    assert dlg.busy
+    wait_until(lambda: not dlg.busy)
+    assert dlg.state is not None and dlg.state.ok and dlg.next_btn.isVisible()
+    dlg.close()
+
+
+def test_weights_in_downloads_install_with_one_click(
+    qapp: QApplication, share: Path, wait_until: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = share.parent.parent / "home"
+    (home / "Downloads").mkdir(parents=True)
+    shutil.copyfile(share, home / "Downloads" / W.WEIGHTS_NAME)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    dlg = WeightsDialog()
+    dlg.show()
+    wait_until(lambda: not dlg.busy)
+    assert dlg.downloads_btn.isVisible()
+    dlg.downloads_btn.click()
+    wait_until(lambda: not dlg.busy)
+    assert dlg.state is not None and dlg.state.ok and not dlg.downloads_btn.isVisible()
+    assert W.default_weights().read_bytes() == share.read_bytes()
+    dlg.close()

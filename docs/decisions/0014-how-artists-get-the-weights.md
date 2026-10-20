@@ -1,6 +1,6 @@
 # 0014: How artists get the SAM 3.1 weights
 
-Date: 2026-10-20 (session 16). Status: **proposed**, waiting for the project owner.
+Date: 2026-10-20 (session 16). Status: **accepted by the project owner 2026-10-20: option C** ("Ok, then user will need to download and place the file manually, as instructed", after learning that Hugging Face needs an account and Meta's manual approval). No weights installer (A1, A2 dropped), no download in the app (B). Built in M2.7 (see "As built"). PRD 3, 11, 13, 15, 16, 17 and CLAUDE.md updated.
 
 ## Problem
 
@@ -40,7 +40,13 @@ Each path ends the same way as now: copied, SHA-256 checked, green "Installed an
 - A2 (or A1) is installer work in M7 and needs the share path (PRD 16 open item "Internal share path for weights and installers").
 - B would need the owner to lift the offline rule in writing.
 
-## Questions for the owner
+## As built (M2.7)
+
+- `ui.weights.WeightsDialog` in three steps: 1. Open the Hugging Face page (`HF_URL`, in the browser through `open_url`); 2. Choose file (starts in Downloads), Install from Downloads (shown when `~/Downloads/sam3.1_multiplex.pt` exists and nothing verified is installed), Open folder (made first) with the folder path shown; 3. the check runs again when the dialog is activated and the file's size or modification time changed since the last check (a file moved in with Explorer), or with Check again; verified shows in green with Next.
+- `core.preflight.WEIGHTS_FIX` points at Set up weights.
+- Tests: `tests/unit/test_ui_preflight.py` (link and folder, manual copy checked on activation, Downloads).
+
+## Questions for the owner (answered)
 
 1. A2 (recommended), A1 (weights inside the app installer), B (download in the app) or C only?
 2. Add the Hugging Face link to Weights setup now?

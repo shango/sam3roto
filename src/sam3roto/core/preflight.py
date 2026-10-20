@@ -128,8 +128,8 @@ def cuda_check(info: Mapping[str, Any]) -> Check:
 
 
 WEIGHTS_FIX = (
-    "Run SAM3Roto-Weights-sam3.1.exe from the internal share, or click Set up weights and "
-    f"choose {W.WEIGHTS_NAME}."
+    "Click Set up weights: it shows where to get the file (Hugging Face; an account and "
+    "Meta's approval are needed) and where to put it (decision 0014)."
 )
 
 
