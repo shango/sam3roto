@@ -74,11 +74,11 @@ Exit (PRD 15): an artist cuts out one object with corrections, entirely in the a
 | M2.1 | App entry (`sam3roto` GUI script), dark theme, main window layout (toolbar, object dock, viewer, right tabs, timeline, status bar), `EngineBridge` (engine spawned off the UI thread, calls on a worker, notifications as Qt signals, engine loss detected), open project | 4, 11, FR-APP-02 (detection) | done 2026-10-20 |
 | M2.2 | `io.display` (OCIO built-in CG config pinned, Linear Rec.709 (sRGB) to sRGB - Display, Un-tone-mapped), frame loader pool and LRU proxy cache, viewer (zoom, pan, F, Home, plate px readout), model view (M) | 6, 11, FR-COL-03, FR-COL-04, NFR-02 | done 2026-10-20 |
 | M2.3 | Mask reader (read-only `masks.sqlite`, off the UI thread), overlays (35% fill, 1 px outline), object list (swatch, name, eye, lock, badges, drag to reorder layers), timeline (ruler, in/out, strips: tracked, anchor, stale, empty, needs key; playhead; transport) | 11, FR-LAY-01, FR-LAY-05 | done 2026-10-20 (M2.3a masks and object list, M2.3b timeline) |
-| M2.4 | Tools (add point, remove point or Alt, box), prompt previews, propagate (P, Shift+P, Ctrl+P), progress and cancel (Esc), masks streaming in, undo stack, autosave and lock file | 11, FR-SEG-01, 02, 04 to 07, FR-APP-03, FR-PRJ-04 | todo |
+| M2.4 | Tools (add point, remove point or Alt, box), prompt previews, propagate (P, Shift+P, Ctrl+P), progress and cancel (Esc), masks streaming in, undo stack, autosave and lock file | 11, FR-SEG-01, 02, 04 to 07, FR-APP-03, FR-PRJ-04 | done 2026-10-20 (decision 0012 accepted; M2.4a engine and store, M2.4b UI) |
 | M2.5 | New project dialog (pattern, range, gaps and hold, RGB source), Shot info and Color tabs, preflight panel and weights dialog, engine crash banner and restart | FR-PRJ-01 to 03, FR-COL-02, FR-APP-01, FR-APP-02 | todo |
 | M2.6 (B5) | Real engine over `AF_PIPE` on ELOT0191; the owner's hands-on test (M2 exit) | 15 | todo |
 
-Known spec gap for M2.4: undo deletes mask versions (PRD 11), but only the engine writes masks and PRD 7 has no RPC for it. Decision 0012 (proposed 2026-10-20) adds `job.undo`, `job.redo`, `job.discard`, says how SAM forgets an undone click, and starts corrections on propagated frames from the stored mask; M2.4 waits for the owner's sign-off.
+Undo (decision 0012, accepted by the owner 2026-10-20, built in M2.4): `job.undo`, `job.redo`, `job.discard` hide, show and delete a job's mask versions; SAM forgets the objects an undo touched and picks them up again from the prompt log; corrections on frames that show a mask start from it.
 
 ## Roadmap to v1.0 and v1.1
 
@@ -103,7 +103,7 @@ Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
 
-- 2026-10-20 (session 14, `m2-ui-shell`): decision 0012 written (undo and redo RPCs with hidden versions, SAM forgets via prompt-log replay, corrections on propagated frames start from the stored mask, undo stack per open project); waiting on the owner before M2.4.
+- 2026-10-20 (session 14, M2.4 on `m2-ui-shell`): decision 0012 accepted by the owner (hide then delete with instant redo, corrections always from the mask on screen, 100 undo steps) and built. Engine and store: `job.undo`, `job.redo`, `job.discard`, reads skip undone jobs, `MaskStore.base`, prompt replay from the log for objects SAM does not hold, corrections seeded from the stored mask with contradicted seed clicks dropped (`keep_seed_clicks`). GPU (ELOT0191): after a reopen a lone negative click gives an empty mask; from the stored mask the leak goes and the person stays (IoU 0.982); affected GPU tests 4 passed (logs in `plates/m2/s14/`). UI: tools Q, A, R (or Alt), B with prompt markers, a new object when none is selected, propagate P, Shift+P, Ctrl+P with progress and Esc, `QUndoStack` (`ui.undo`), project lock file (`core.lock`), view state autosave. CPU 646 passed + 2 xfail. Next: M2.5.
 
 - 2026-10-20 (end of session 13, M2.3b on `m2-ui-shell`): timeline (`ui.timeline`: ruler, in/out handles, one strip per visible object from `MaskStore.frame_states` (tracked, empty, stale) with anchors from the prompt log, playhead, scrub, click a strip to select its object), transport row (to in, step, play, to out, frame field), Space plays between in and out at the plate's fps, I/O set in/out, current frame and in/out restored on reopen (`ui.view_state`, `%LOCALAPPDATA%\SAM3Roto\view_state.json`). Checked on ELOT0191 b3mix. CPU 626 passed + 2 xfail. Handoff written for a context clear; next: decision 0012 (undo RPC), then M2.4.
 

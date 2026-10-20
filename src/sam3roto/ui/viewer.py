@@ -1,14 +1,20 @@
-"""Viewer (PRD 11): the plate or the model view, zoom and pan, in plate pixels.
+"""Viewer (PRD 11): the plate or the model view, zoom and pan, tools and prompt markers, in
+plate pixels.
 
 Scene coordinates are plate pixels with pixel centres on whole numbers (the convention of
 masks and splines), so pixel (i, j) covers [i - 0.5, i + 0.5] x [j - 0.5, j + 0.5]. Any
 image (a proxy at a fraction of the plate, or a model frame) is scaled onto the plate area
-it covers, so overlays and prompts always work in plate pixels.
+it covers, so overlays and prompts always work in plate pixels. Prompts (`clicked`,
+`boxed`, `prompts.jsonl`) measure from the plate's top-left corner, as the engine and SAM
+do: the centre of pixel (i, j) is (i + 0.5, j + 0.5).
 """
+
+from dataclasses import dataclass
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QImage,
     QMouseEvent,
@@ -20,14 +26,45 @@ from PySide6.QtGui import (
 )
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import (
+    QGraphicsItem,
     QGraphicsPathItem,
     QGraphicsPixmapItem,
+    QGraphicsRectItem,
     QGraphicsScene,
     QGraphicsView,
     QWidget,
 )
 
 ZOOM_PER_NOTCH = 1.25  # one mouse-wheel notch (120 units)
+MARKER_RADIUS = 6.0  # screen px, at any zoom
+MIN_BOX = 2.0  # plate px: a smaller drag is not a box
+
+
+@dataclass(frozen=True)
+class Marker:
+    """A prompt drawn on the current frame: a click (`label` 1 positive, 0 negative) at
+    (x, y), or a box (x, y, x1, y1); plate px from the corner."""
+
+    color: str
+    x: float
+    y: float
+    label: int = 1
+    x1: float | None = None  # a box when set
+    y1: float | None = None
+
+
+def click_glyph(label: int, r: float = MARKER_RADIUS) -> QPainterPath:
+    """A circle with a plus (positive) or a minus (negative): told apart by shape, not by
+    colour (PRD 12, colour-vision deficiencies)."""
+    path = QPainterPath()
+    path.addEllipse(QPointF(0, 0), r, r)
+    a = r * 0.55
+    path.moveTo(-a, 0)
+    path.lineTo(a, 0)
+    if label:
+        path.moveTo(0, -a)
+        path.lineTo(0, a)
+    return path
 
 
 def to_pixmap(img: np.ndarray) -> QPixmap:
@@ -50,6 +87,8 @@ def outline_path(polys: list[np.ndarray]) -> QPainterPath:
 
 class Viewer(QGraphicsView):
     hovered = Signal(float, float)  # plate px under the mouse
+    clicked = Signal(float, float, int)  # Add or Remove point: x, y from the corner, label
+    boxed = Signal(float, float, float, float)  # Box tool: x0, y0, x1, y1 from the corner
 
     def __init__(self, opengl: bool = True, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -73,8 +112,69 @@ class Viewer(QGraphicsView):
         self.outlines: list[QGraphicsPathItem] = []
         self.show_fill = True
         self.show_outline = True
+        self.markers: list[QGraphicsItem] = []
+        self.show_prompts = True
         self.plate = QRectF()
+        self.tool = "select"
         self._pan_from: QPointF | None = None
+        self._box_from: QPointF | None = None
+        self.rubber = QGraphicsRectItem()  # the box being dragged
+        pen = QPen(QColor("#ffffff"), 1, Qt.PenStyle.DashLine)
+        pen.setCosmetic(True)
+        self.rubber.setPen(pen)
+        self.rubber.setZValue(4)
+        self.rubber.setVisible(False)
+        self.scene().addItem(self.rubber)
+
+    def set_tool(self, tool: str) -> None:
+        """select, add_point, remove_point or box (PRD 11 toolbar)."""
+        self.tool = tool
+        self._box_from = None
+        self.rubber.setVisible(False)
+        cross = tool in ("add_point", "remove_point", "box")
+        self.viewport().setCursor(
+            Qt.CursorShape.CrossCursor if cross else Qt.CursorShape.ArrowCursor
+        )
+
+    def set_prompts(self, markers: list[Marker]) -> None:
+        """Prompt markers of the current frame, replacing the previous ones (PRD 11)."""
+        for item in self.markers:
+            self.scene().removeItem(item)
+        self.markers = []
+        for m in markers:
+            pen = QPen(QColor("#000000"), 1.5)
+            pen.setCosmetic(True)
+            if m.x1 is not None and m.y1 is not None:
+                item: QGraphicsItem = QGraphicsRectItem(
+                    QRectF(QPointF(m.x - 0.5, m.y - 0.5), QPointF(m.x1 - 0.5, m.y1 - 0.5))
+                )
+                pen = QPen(QColor(m.color), 1, Qt.PenStyle.DashLine)
+                pen.setCosmetic(True)
+                item.setPen(pen)
+            else:
+                glyph = QGraphicsPathItem(click_glyph(m.label))
+                glyph.setPen(pen)
+                glyph.setBrush(QBrush(QColor(m.color)))
+                glyph.setPos(m.x - 0.5, m.y - 0.5)
+                glyph.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+                item = glyph
+            item.setZValue(3)
+            item.setVisible(self.show_prompts)
+            self.scene().addItem(item)
+            self.markers.append(item)
+
+    def set_prompts_visible(self, visible: bool) -> None:
+        self.show_prompts = visible
+        for item in self.markers:
+            item.setVisible(visible)
+
+    def _corner(self, event: QMouseEvent) -> QPointF:
+        """The plate position under the mouse, from the plate corner (pixel centres +0.5)."""
+        p = self.mapToScene(event.position().toPoint())
+        return QPointF(p.x() + 0.5, p.y() + 0.5)
+
+    def _on_plate(self, p: QPointF) -> bool:
+        return 0 <= p.x() <= self.plate.width() and 0 <= p.y() <= self.plate.height()
 
     def set_plate(self, width: int, height: int) -> None:
         """The display window, `width` x `height` plate px."""
@@ -143,6 +243,19 @@ class Viewer(QGraphicsView):
             self._pan_from = event.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             return
+        if event.button() == Qt.MouseButton.LeftButton and self.tool != "select":
+            p = self._corner(event)
+            if not self._on_plate(p):
+                return
+            if self.tool == "box":
+                self._box_from = p
+                self.rubber.setRect(QRectF(p, p).translated(-0.5, -0.5))
+                self.rubber.setVisible(True)
+                return
+            alt = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+            label = 0 if self.tool == "remove_point" or alt else 1  # Alt: negative (PRD 11)
+            self.clicked.emit(p.x(), p.y(), label)
+            return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
@@ -155,11 +268,26 @@ class Viewer(QGraphicsView):
             return
         p = self.mapToScene(event.position().toPoint())
         self.hovered.emit(p.x(), p.y())
+        if self._box_from is not None:
+            q = self._clamp(self._corner(event))
+            self.rubber.setRect(QRectF(self._box_from, q).normalized().translated(-0.5, -0.5))
+            return
         super().mouseMoveEvent(event)
+
+    def _clamp(self, p: QPointF) -> QPointF:
+        w, h = self.plate.width(), self.plate.height()
+        return QPointF(min(max(p.x(), 0.0), w), min(max(p.y(), 0.0), h))
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.MiddleButton and self._pan_from is not None:
             self._pan_from = None
             self.unsetCursor()
+            return
+        if event.button() == Qt.MouseButton.LeftButton and self._box_from is not None:
+            r = QRectF(self._box_from, self._clamp(self._corner(event))).normalized()
+            self._box_from = None
+            self.rubber.setVisible(False)
+            if r.width() >= MIN_BOX and r.height() >= MIN_BOX:
+                self.boxed.emit(r.left(), r.top(), r.right(), r.bottom())
             return
         super().mouseReleaseEvent(event)

@@ -209,8 +209,8 @@ def test_window_restart_with_neighbours(adapter, mf: ModelFrames, monkeypatch) -
     def recording_seed(obj, s) -> None:
         seed(obj, s)
         p = adapter._clicks[obj].prompts.get(s.frame)
-        if p is not None:
-            sent[obj] = (list(p.points), list(p.labels))
+        if p is not None:  # a restart's clicks are seed clicks (decision 0012 item 3)
+            sent[obj] = (list(p.seed_points), list(p.seed_labels))
 
     monkeypatch.setattr(adapter, "_seed", recording_seed)
     ious = _restart(adapter, mf, ref, 50, 90, None, neighbours=True)
@@ -255,7 +255,8 @@ def test_engine_first_windows_continue_the_prompt_session(
     eng.session_open(P.SessionOpen(project=str(folder)))
     f0 = mf.first + 30
     plate_pts = [(x / mf.scale, y / mf.scale) for x, y in PERSON]
-    PromptLog(folder / "prompts.jsonl").append(f0, "obj_0001", "pos_click")
+    for x, y in plate_pts:
+        PromptLog(folder / "prompts.jsonl").append(f0, "obj_0001", "pos_click", {"x": x, "y": y})
     eng.prompt_points(P.PromptPoints(frame=f0, obj="obj_0001", points=plate_pts, labels=[1, 1, 1]))
     assert eng.session == (f0 - 20, f0 + 19)
     replies: list = []
@@ -280,6 +281,40 @@ def test_engine_first_windows_continue_the_prompt_session(
         ious.append(mask_iou(rec.mask, ref[f - mf.first]["person"].mask))
     eng.session_close()
     assert min(ious) > 0.995, min(ious)
+
+
+def test_correction_starts_from_the_mask_on_screen(adapter, mf: ModelFrames) -> None:
+    """Decision 0012 item 3: in a session that never tracked the frame (a reopened
+    project), a lone negative click has nothing to cut from. Started from the stored mask,
+    here the person plus a leaked piece of background, a negative click on the leak
+    removes it and keeps the person (the leak's own seed click is dropped)."""
+
+    def setup() -> list[str]:
+        adapter.add_points(0, "person", PERSON, [1, 1, 1])
+        return ["person"]
+
+    person = _unbroken(adapter, mf, setup, 30)[20]["person"].mask
+    xs = np.nonzero(person.any(axis=0))[0]
+    ys = np.nonzero(person.any(axis=1))[0]
+    x0 = xs.max() + 40 if xs.max() + 140 < mf.width else xs.min() - 140
+    y0 = (ys.min() + ys.max()) // 2 - 50
+    leak = np.zeros_like(person)
+    leak[y0 : y0 + 100, x0 : x0 + 100] = True
+    shown = person | leak
+    x, y = float(x0 + 50), float(y0 + 50)
+    adapter.open(_folder(mf, 0, 30), 30)
+    lone = adapter.add_points(20, "a", [(x, y)], [0]).mask
+    adapter.close()
+    adapter.open(_folder(mf, 0, 30), 30)
+    based = adapter.add_points(20, "b", [(x, y)], [0], base=shown).mask
+    again = adapter.add_points(20, "b", [(x, y)], [0], base=shown).mask  # same start kept
+    adapter.close()
+    kept, left = mask_iou(based, person), (based & leak).sum() / leak.sum()
+    print(f"lone negative: {lone.sum()} px; from the stored mask: person IoU {kept:.3f}, ")
+    print(f"leak left {left:.3f}")
+    assert lone.sum() < 0.1 * person.sum()
+    assert kept > 0.9 and left < 0.2, (kept, left)
+    assert mask_iou(again, based) > 0.98
 
 
 def test_occluder_split_seed_covers_both_pieces(adapter, mf: ModelFrames) -> None:

@@ -2,12 +2,20 @@
 
 Regions that later M2 chunks fill in are placeholders with their final names, so tests and
 layout stay stable as they arrive.
+
+Prompts (M2.4): the UI owns `prompts.jsonl` and writes each click or box there before it
+asks the engine for the mask (the engine reads the log, e.g. to replay an object after an
+undo, decision 0012). `prompt.points` replaces the frame's points, so every request carries
+all of that object's active clicks on that frame. A finished prompt, propagation or layer
+edit becomes one step on the undo stack (`ui.undo`).
 """
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import shiboken6
 from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QAction,
@@ -17,6 +25,7 @@ from PySide6.QtGui import (
     QKeySequence,
     QPixmap,
     QShowEvent,
+    QUndoStack,
 )
 from PySide6.QtWidgets import (
     QComboBox,
@@ -27,6 +36,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMenu,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QSizePolicy,
@@ -36,24 +46,40 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from sam3roto.core.project import PROJECT_EXT, Project
-from sam3roto.core.prompts import PromptLog
+from sam3roto.core.lock import ProjectLock, ProjectLocked
+from sam3roto.core.project import PROJECT_EXT, ObjectInfo, Project
+from sam3roto.core.prompts import PromptKind, PromptLog
 from sam3roto.io.frame_cache import FrameCache
 from sam3roto.io.model_frames import ModelFrames
 from sam3roto.perf.schema import keys_for
 from sam3roto.perf.store import effective, load_machine
 from sam3roto.ui import view_state
-from sam3roto.ui.bridge import EngineBridge
+from sam3roto.ui.bridge import Done, EngineBridge
 from sam3roto.ui.frames import MODEL, PLATE, FrameLoader
 from sam3roto.ui.objects import ObjectList
 from sam3roto.ui.overlays import MaskOverlays
 from sam3roto.ui.timeline import Strip, TimelinePanel, strip_states
-from sam3roto.ui.viewer import Viewer
+from sam3roto.ui.undo import (
+    UNDO_LIMIT,
+    LayerStep,
+    Prompt,
+    PromptStep,
+    PropagateStep,
+    Step,
+    layer_state,
+    set_layer_state,
+)
+from sam3roto.ui.viewer import Marker, Viewer
 
 APP_NAME = "SAM 3 Roto"
 TOOLS = ("select", "add_point", "remove_point", "box")
+TOOL_KEYS = {"select": "Q", "add_point": "A", "remove_point": "R", "box": "B"}
 TABS = ("Object", "Color", "Shot info", "Stability report", "Performance")
 PREFETCH = 8  # frames loaded ahead of the playhead
+AUTOSAVE_MS = 60_000  # PRD 12: every 60 s while dirty, besides after every command
+CLICKS = ("pos_click", "neg_click")
+DIRECTIONS = {"fwd": "Propagate forward", "bwd": "Propagate backward", "both": "Propagate both"}
+STARTING = "starting"  # self.job while a propagate request waits for its job id
 
 
 def engine_settings(project: Project) -> dict[str, Any]:
@@ -71,11 +97,26 @@ class MainWindow(QMainWindow):
         self.engine_args = list(engine_args or [])
         self.project: Project | None = None
         self.folder: Path | None = None
+        self.lock: ProjectLock | None = None  # PRD 12: one app instance per project
+        self._log: PromptLog | None = None  # the open project's prompts.jsonl
         self.session: dict[str, Any] | None = None  # session.open result
         self.bridge: EngineBridge | None = None
         self.loader: FrameLoader | None = None
         self.overlays: MaskOverlays | None = None
         self.selected_obj: str | None = None
+        self.undo = QUndoStack(self)  # decision 0012 item 4
+        self.undo.setUndoLimit(UNDO_LIMIT)
+        self.undo.indexChanged.connect(self._undo_moved)
+        self._pending = 0  # engine requests in flight that the undo stack waits for
+        self.job: str | None = None  # the running propagation (STARTING until its id)
+        self._job_text = ""
+        self._job_frames = 0  # frames the running job has reported
+        self._early_done: dict[str, dict[str, Any]] = {}  # job_done before its id came
+        self._layers: dict[str, Any] = {}  # layer state after the last edit (LayerStep)
+        self.last_message = ""  # the last status or warning text (tests read it)
+        self.autosave = QTimer(self)
+        self.autosave.setInterval(AUTOSAVE_MS)
+        self.autosave.timeout.connect(self._autosave)
         self._overlay_frame: int | None = None  # frame whose masks the viewer shows
         self.mask_states: dict[str, dict[int, tuple[int, bool]]] = {}  # frame_states()
         self.playing = QTimer(self)
@@ -93,8 +134,12 @@ class MainWindow(QMainWindow):
         self._build_status()
         self.viewer = Viewer(opengl=QGuiApplication.platformName() != "offscreen")
         self.viewer.hovered.connect(self._show_hover)
+        self.viewer.clicked.connect(self._on_click)
+        self.viewer.boxed.connect(self._on_box)
+        self.tools.triggered.connect(lambda act: self.viewer.set_tool(act.data()))
         self.setCentralWidget(self.viewer)
         self._set_engine_state("not running")
+        self._update_actions()
 
     # Layout -------------------------------------------------------------------------
 
@@ -114,7 +159,18 @@ class MainWindow(QMainWindow):
         quit_ = file_menu.addAction("&Quit")
         quit_.setShortcut(QKeySequence.StandardKey.Quit)
         quit_.triggered.connect(self.close)
-        self.menuBar().addMenu("&Edit")
+        edit = self.menuBar().addMenu("&Edit")
+        self.act_undo = self._action(edit, "&Undo", "Ctrl+Z", self._undo)
+        self.act_redo = self._action(edit, "&Redo", "Ctrl+Shift+Z", self._redo)
+        edit.addSeparator()
+        self._action(edit, "&Deselect object", "Ctrl+D", lambda: self.objects.select(None))
+        track = self.menuBar().addMenu("&Track")
+        self.act_propagate = {
+            d: self._action(track, text, key, lambda _=False, d=d: self.propagate(d))
+            for (d, text), key in zip(DIRECTIONS.items(), ("P", "Shift+P", "Ctrl+P"), strict=True)
+        }
+        track.addSeparator()
+        self.act_cancel = self._action(track, "&Cancel job", "Esc", self.cancel_job)
         view = self.menuBar().addMenu("&View")
         self.act_model_view = self._action(view, "&Model view", "M", self._show_frame)
         self.act_model_view.setCheckable(True)  # FR-COL-03: the frames SAM receives
@@ -122,7 +178,8 @@ class MainWindow(QMainWindow):
         view.addSeparator()
         self.act_fill = self._action(view, "Mask &fill", "", self._overlay_toggled)
         self.act_outline = self._action(view, "Mask &outline", "", self._overlay_toggled)
-        for act in (self.act_fill, self.act_outline):
+        self.act_prompts = self._action(view, "&Prompts", "", self._overlay_toggled)
+        for act in (self.act_fill, self.act_outline, self.act_prompts):
             act.setCheckable(True)
             act.setChecked(True)
         view.addSeparator()
@@ -157,11 +214,14 @@ class MainWindow(QMainWindow):
         self.tools.setExclusive(True)
         labels = {"select": "Select", "add_point": "Add point", "remove_point": "Remove point"}
         labels["box"] = "Box"
+        tips = {"remove_point": "Remove point (or Alt + click with Add point)"}
         for key in TOOLS:
             act = QAction(labels[key], self)
             act.setObjectName(f"tool_{key}")
             act.setCheckable(True)
             act.setData(key)
+            act.setShortcut(QKeySequence(TOOL_KEYS[key]))
+            act.setToolTip(f"{tips.get(key, labels[key])} ({TOOL_KEYS[key]})")
             self.tools.addAction(act)
             tb.addAction(act)
         self.tools.actions()[0].setChecked(True)
@@ -179,8 +239,8 @@ class MainWindow(QMainWindow):
         self.propagate_btn.setText("Propagate")
         self.propagate_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(self.propagate_btn)
-        for text in ("Forward", "Backward", "Both"):
-            menu.addAction(text)
+        for act in self.act_propagate.values():
+            menu.addAction(act)
         self.propagate_btn.setMenu(menu)
         tb.addWidget(self.propagate_btn)
         self.splines_btn = QPushButton("Splines")
@@ -241,6 +301,9 @@ class MainWindow(QMainWindow):
         self.job_bar.setObjectName("job_progress")
         self.job_bar.setMaximumWidth(240)
         self.job_cancel = QPushButton("Cancel")
+        self.job_cancel.setObjectName("job_cancel")
+        self.job_cancel.setToolTip("Cancel the job (Esc)")
+        self.job_cancel.clicked.connect(self.cancel_job)
         for w in (self.job_label, self.job_bar, self.job_cancel):
             w.setVisible(False)
         sb.addWidget(self.engine_state)
@@ -272,15 +335,38 @@ class MainWindow(QMainWindow):
         if folder:
             self.open_project(Path(folder))
 
+    def _warn(self, title: str, text: str) -> None:
+        """A warning that does not block the event loop (window-modal)."""
+        self.last_message = text
+        box = QMessageBox(QMessageBox.Icon.Warning, title, text, parent=self)
+        box.open()
+
+    def _message(self, text: str, ms: int = 6000) -> None:
+        self.last_message = text
+        self.statusBar().showMessage(text, ms)
+
     def open_project(self, folder: Path) -> None:
         """Load the project, start the engine if needed and open its session."""
+        try:
+            lock = ProjectLock.acquire(folder)  # PRD 12
+        except ProjectLocked as e:
+            self._warn("Project already open", str(e))
+            return
+        if self.lock is not None:
+            self.lock.release()
+        self.lock = lock
+        self.undo.clear()  # the stack belongs to one open project (decision 0012 item 4)
         self.project = Project.load(folder)
         self.folder = folder
+        self._log = PromptLog(folder / "prompts.jsonl")
+        self._layers = layer_state(self.project)
         self.session = None
+        self.job = None
         self.setWindowTitle(f"{folder.name} - {APP_NAME}")
         self._show_shot_info()
         self.objects.set_objects(self.project)
         self._start_viewer()
+        self.autosave.start()
         params = {"project": str(folder)}
         if self.bridge is None:
             args = [*self.engine_args, "--settings", json.dumps(engine_settings(self.project))]
@@ -302,6 +388,9 @@ class MainWindow(QMainWindow):
         self._set_engine_state(f"ready, {result['frame_count']} frames")
         for w in self._session_widgets:
             w.setEnabled(True)
+        # Undone steps left by a crash can no longer be redone (decision 0012 item 1).
+        self._engine_call("job.discard", {"all_undone": True})
+        self._update_actions()
         if self.loader is not None and self.folder is not None:
             th = result["transform_hash"]
             self.loader.set_model_frames(
@@ -424,6 +513,7 @@ class MainWindow(QMainWindow):
             self.viewer.show_image(img, self._image_area(kind))
         self.loader.prefetch(kind, range(self.frame + 1, self.frame + 1 + PREFETCH))
         self._show_overlay()
+        self._show_prompts()
 
     # Masks and objects --------------------------------------------------------------
 
@@ -459,32 +549,59 @@ class MainWindow(QMainWindow):
 
     def _show_strips(self) -> None:
         """One strip per visible object, front first; anchors from the prompt log."""
-        if self.project is None or self.folder is None:
+        if self.project is None or self._log is None:
             return
-        log = PromptLog(self.folder / "prompts.jsonl")
         objs = {o.id: o for o in self.project.objects}
         strips = []
         for oid in self.project.layer_order:
             o = objs.get(oid)
             if o is not None and o.visible:
                 state = strip_states(self.mask_states.get(oid, {}))
-                strips.append(Strip(oid, o.name, o.color, state, set(log.anchors(oid))))
+                strips.append(Strip(oid, o.name, o.color, state, set(self.log.anchors(oid))))
         self.timeline.set_strips(strips)
+
+    def _show_prompts(self) -> None:
+        """Markers for the active clicks and boxes of the visible objects on this frame."""
+        if self.project is None or self._log is None:
+            self.viewer.set_prompts([])
+            return
+        colors = {o.id: o.color for o in self.project.objects if o.visible}
+        markers = []
+        for p in self.log.active():
+            if p.frame != self.frame or p.obj not in colors:
+                continue
+            if p.kind == "box":
+                x0, y0, x1, y1 = p.data["box"]
+                markers.append(Marker(colors[p.obj], x0, y0, x1=x1, y1=y1))
+            elif p.kind in CLICKS:
+                label = 1 if p.kind == "pos_click" else 0
+                markers.append(Marker(colors[p.obj], p.data["x"], p.data["y"], label))
+        self.viewer.set_prompts(markers)
 
     def _overlay_toggled(self) -> None:
         self.viewer.set_overlay_visible(self.act_fill.isChecked(), self.act_outline.isChecked())
+        self.viewer.set_prompts_visible(self.act_prompts.isChecked())
 
     def _objects_changed(self) -> None:
-        """Names, visibility, lock or layer order edited in the list: saved at once."""
+        """Names, visibility, lock or layer order edited in the list: saved at once, and
+        one step on the undo stack."""
         if self.project is None or self.folder is None:
             return
+        before = self._layers
         self.objects.apply_to(self.project)
         self.project.save(self.folder)
+        self._layers = layer_state(self.project)
+        if self._layers != before:
+            self._push(LayerStep(self, before, self._layers))
+        self._refresh_masks()
+
+    def _refresh_masks(self) -> None:
         if self.overlays is not None:
             self.overlays.invalidate()
         self._overlay_frame = None
         self._show_overlay()
         self._show_strips()
+        self._show_prompts()
 
     def _object_selected(self, oid: str | None) -> None:
         self.selected_obj = oid
@@ -522,7 +639,11 @@ class MainWindow(QMainWindow):
                 self._show_overlay()
             self._strips_later.start()
         elif method == "progress":
+            if params.get("job") != "build_frames" and self.job in (STARTING, params.get("job")):
+                self._job_frames = max(self._job_frames, int(params["done"]))
             self._show_job(params)
+        elif method == "job_done":
+            self._job_done(params)
 
     def _show_job(self, p: dict[str, Any]) -> None:
         label = "Building model frames" if p.get("job") == "build_frames" else "Propagating"
@@ -538,13 +659,266 @@ class MainWindow(QMainWindow):
 
     def _engine_lost(self, why: str) -> None:
         self.session = None
+        self.job = None
         self._end_job()
         for w in self._session_widgets:
             w.setEnabled(False)
         self._set_engine_state(f"lost ({why})")
+        self._update_actions()
+
+    # Engine requests and the undo stack (decision 0012) ------------------------------
+
+    def _engine_call(self, method: str, params: dict[str, Any], done: Done | None = None) -> None:
+        """An engine request the undo stack waits for; errors go to the status bar."""
+        if self.bridge is None:
+            return
+        self._pending += 1
+        self._update_actions()
+
+        def finish(result: Any, err: BaseException | None) -> None:
+            self._pending -= 1
+            self._update_actions()
+            if err is not None:
+                self._message(f"{method} failed: {err}")
+            if done is not None:
+                done(result, err)
+
+        self.bridge.call(method, params, finish)
+
+    def _undo_moved(self, _index: int) -> None:
+        # The stack also signals while Qt destroys the window and its actions.
+        if shiboken6.isValid(self.undo) and shiboken6.isValid(self.act_undo):
+            self._update_actions()
+
+    def _update_actions(self) -> None:
+        """Undo and redo wait for running jobs and requests; propagate for a session."""
+        idle = self.session is not None and self.job is None
+        settled = idle and self._pending == 0
+        self.act_undo.setEnabled(settled and self.undo.canUndo())
+        self.act_redo.setEnabled(settled and self.undo.canRedo())
+        self.act_undo.setText(f"&Undo {self.undo.undoText()}".rstrip())
+        self.act_redo.setText(f"&Redo {self.undo.redoText()}".rstrip())
+        for act in self.act_propagate.values():
+            act.setEnabled(idle)
+        self.act_cancel.setEnabled(self.job not in (None, STARTING))
+
+    def _undo(self) -> None:
+        if self.job is not None:
+            self._message("A job is running: cancel it first (Esc)")
+        elif self.act_undo.isEnabled():
+            self.undo.undo()
+
+    def _redo(self) -> None:
+        if self.job is not None:
+            self._message("A job is running: cancel it first (Esc)")
+        elif self.act_redo.isEnabled():
+            self.undo.redo()
+
+    def _push(self, step: Step) -> None:
+        """Push a done step. Undone steps above it can no longer be redone: their hidden
+        mask versions are deleted (`job.discard`)."""
+        jobs: list[str] = []
+        for i in range(self.undo.index(), self.undo.count()):
+            cmd = self.undo.command(i)
+            if isinstance(cmd, Step):
+                jobs += cmd.jobs()
+        if jobs:
+            self._engine_call("job.discard", {"jobs": jobs})
+        self.undo.push(step)
+
+    # ui.undo.Host
+    @property
+    def log(self) -> PromptLog:
+        assert self._log is not None
+        return self._log
+
+    def transform_hash(self) -> str:
+        return str(self.session["transform_hash"]) if self.session else ""
+
+    def job_request(self, method: str, job: str) -> None:
+        self._engine_call(method, {"job": job})
+
+    def remove_object(self, obj: str) -> int:
+        assert self.project is not None
+        index = self.project.layer_order.index(obj)
+        self.project.remove_object(obj)
+        self._project_edited()
+        return index
+
+    def restore_object(self, info: ObjectInfo, index: int) -> None:
+        assert self.project is not None
+        self.project.objects.append(info)
+        self.project.layer_order.insert(index, info.id)
+        self._project_edited()
+
+    def apply_layers(self, state: dict[str, Any]) -> None:
+        assert self.project is not None
+        set_layer_state(self.project, state)
+        self._project_edited()
+
+    def prompts_changed(self) -> None:
+        self._show_strips()
+        self._show_prompts()
+
+    def _project_edited(self) -> None:
+        """Save the project and show it again (object list, overlays, strips, markers)."""
+        assert self.project is not None and self.folder is not None
+        self.project.save(self.folder)
+        self._layers = layer_state(self.project)
+        self.objects.set_objects(self.project)
+        self._refresh_masks()
+
+    # Prompts (FR-SEG-01, FR-SEG-02) ----------------------------------------------------
+
+    def _ready_to_prompt(self) -> bool:
+        if self.project is None or self.session is None or self.bridge is None:
+            self._message("The engine is not ready yet")
+            return False
+        if self.job is not None:
+            self._message("A job is running: cancel it first (Esc)")
+            return False
+        return True
+
+    def _prompt_target(self) -> tuple[str | None, ObjectInfo | None]:
+        """The selected object, or a new one when none is selected (PRD 11); a locked
+        object takes no prompts (FR-LAY-01)."""
+        assert self.project is not None
+        if self.selected_obj is not None:
+            o = self.project.object(self.selected_obj)
+            if o.locked:
+                self._message(f"{o.name} is locked")
+                return None, None
+            return o.id, None
+        o = self.project.add_object()
+        self._project_edited()
+        self.objects.select(o.id)
+        return o.id, replace(o)
+
+    def _on_click(self, x: float, y: float, label: int) -> None:
+        if not self._ready_to_prompt():
+            return
+        obj, created = self._prompt_target()
+        if obj is None:
+            return
+        kind: PromptKind = "pos_click" if label else "neg_click"
+        data = {"x": x, "y": y}
+        seq = self.log.append(self.frame, obj, kind, data, self.transform_hash()).seq
+        mine = [
+            p
+            for p in self.log.active()
+            if p.obj == obj and p.frame == self.frame and p.kind in CLICKS
+        ]
+        params = {
+            "frame": self.frame,
+            "obj": obj,
+            "points": [[p.data["x"], p.data["y"]] for p in mine],
+            "labels": [1 if p.kind == "pos_click" else 0 for p in mine],
+        }
+        self._send_prompt(
+            "prompt.points", params, Prompt(obj, self.frame, kind, data, seq), created
+        )
+
+    def _on_box(self, x0: float, y0: float, x1: float, y1: float) -> None:
+        if not self._ready_to_prompt():
+            return
+        obj, created = self._prompt_target()
+        if obj is None:
+            return
+        data = {"box": [x0, y0, x1, y1]}
+        seq = self.log.append(self.frame, obj, "box", data, self.transform_hash()).seq
+        params = {"frame": self.frame, "obj": obj, "box": [x0, y0, x1, y1]}
+        self._send_prompt("prompt.box", params, Prompt(obj, self.frame, "box", data, seq), created)
+
+    def _send_prompt(
+        self, method: str, params: dict[str, Any], prompt: Prompt, created: ObjectInfo | None
+    ) -> None:
+        """The prompt is logged already; its marker shows at once, its mask streams in
+        through `mask_ready`, and a finished prompt is one undo step."""
+        self.prompts_changed()
+
+        def done(result: Any, err: BaseException | None) -> None:
+            if err is not None:  # no mask was made: the log and the project say so too
+                self.log.remove(prompt.seq)
+                if created is not None and self.project is not None:
+                    self.remove_object(created.id)
+                self.prompts_changed()
+                return
+            self._push(PromptStep(self, prompt, result["job"], created))
+
+        self._engine_call(method, params, done)
+
+    # Propagation (FR-SEG-04 to 07) -----------------------------------------------------
+
+    def propagate(self, direction: str) -> None:
+        """P, Shift+P, Ctrl+P: the selected object (all unlocked ones if none) from the
+        current frame, inside in/out."""
+        if not self._ready_to_prompt():
+            return
+        lo, hi = self.in_out()
+        if not lo <= self.frame <= hi:
+            self._message(f"Frame {self.frame} is outside in/out ({lo}-{hi})")
+            return
+        assert self.bridge is not None
+        params = {
+            "start": self.frame,
+            "direction": direction,
+            "objs": [self.selected_obj] if self.selected_obj else None,
+            "in_frame": lo,
+            "out_frame": hi,
+        }
+        self.job, self._job_text, self._job_frames = STARTING, DIRECTIONS[direction], 0
+        self._update_actions()
+        self.bridge.call("propagate", params, self._propagate_started)
+
+    def _propagate_started(self, result: Any, err: BaseException | None) -> None:
+        if err is not None:
+            self.job = None
+            self._message(f"Propagate failed: {err}")
+            self._update_actions()
+            return
+        job = result["job"]
+        self.job = job
+        self.job_cancel.setVisible(True)
+        self._update_actions()
+        if job in self._early_done:  # a short job finished before its id came back
+            self._job_done(self._early_done.pop(job))
+
+    def cancel_job(self) -> None:
+        """Esc or the status bar's Cancel: stops within 2 frames, finished frames kept."""
+        if self.job not in (None, STARTING) and self.bridge is not None:
+            self.bridge.call("cancel", {"job": self.job})
+            self._message("Cancelling")
+
+    def _job_done(self, p: dict[str, Any]) -> None:
+        if p["job"] != self.job:
+            if self.job == STARTING:
+                self._early_done[p["job"]] = p
+            return
+        self.job = None
+        self._end_job()
+        status = p.get("status")
+        if self._job_frames:  # a cancelled job's finished frames are one step too
+            self._push(PropagateStep(self, p["job"], self._job_text))
+        if status == "cancelled":
+            self._message(f"Cancelled after {self._job_frames} frames")
+        elif status == "failed":
+            err = (p.get("error") or {}).get("message", "unknown error")
+            self._message(f"Propagate failed: {err}")
+        elif not self._job_frames:
+            self._message("Nothing to propagate from this frame")
+        self._update_actions()
+        self._strips_later.start()
+
+    # Saving -----------------------------------------------------------------------------
+
+    def _autosave(self) -> None:
+        """PRD 12: project edits, prompts and masks are saved as they happen; the view
+        state (frame, in/out) is saved here too."""
+        self._save_view()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self.playing.stop()
+        self.autosave.stop()
         self._save_view()
         if self.loader is not None:
             self.loader.shutdown()
@@ -553,4 +927,7 @@ class MainWindow(QMainWindow):
         if self.bridge is not None:
             self.bridge.shutdown()
             self.bridge = None
+        if self.lock is not None:
+            self.lock.release()
+            self.lock = None
         super().closeEvent(event)

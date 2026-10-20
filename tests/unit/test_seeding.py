@@ -1,5 +1,6 @@
 """PRD 7 chunking, decision 0006 item 2: window restarts seed SAM 3.1 with interior clicks;
-decision 0010 item 1: neighbouring objects give negative clicks."""
+decision 0010 item 1: neighbouring objects give negative clicks; decision 0012 item 3: a
+correction starts from those clicks and the artist's negatives drop the ones they contradict."""
 
 import itertools
 
@@ -9,6 +10,8 @@ import numpy as np
 from sam3roto.engine.seeding import (
     MAIN_CLICKS,
     correction_click,
+    interior_radii,
+    keep_seed_clicks,
     match_detections,
     neighbour_clicks,
     seed_points,
@@ -158,3 +161,26 @@ def test_correction_inside_a_neighbour_is_negative() -> None:
     neighbour[20:80, 60:180] = True  # the right half is also the neighbour's
     (x, y), label = correction_click(target, got, avoid=neighbour)  # type: ignore[misc]
     assert label == 0 and neighbour[int(y), int(x)]
+
+
+def test_artist_negatives_drop_the_seed_clicks_they_contradict() -> None:
+    """A leaked piece seeded with its own positive click: the artist's negative anywhere in
+    that piece's inscribed circle drops it; the body's clicks and negatives stay."""
+    m = np.zeros((100, 200), np.uint8)
+    cv2.circle(m, (60, 50), 30, 1, -1)  # the object
+    cv2.rectangle(m, (150, 35), (179, 64), 1, -1)  # a leak, 30 px square
+    seed = seed_points(m.astype(bool))
+    radii = interior_radii(m.astype(bool), seed)
+    leak = [p for p in seed if p[0] > 140]
+    assert len(leak) == 1 and radii[seed.index(leak[0])] >= 14
+    labels = [1] * len(seed)
+    seed_neg = [(5.0, 5.0)]  # a neighbour negative, never dropped
+    pts, labs = keep_seed_clicks(
+        [*seed, *seed_neg], [*labels, 0], [*radii, 0.0], [(158.0, 44.0)], [0]
+    )
+    assert leak[0] not in pts and (5.0, 5.0) in pts and labs[-1] == 0
+    assert len(pts) == len(seed)  # only the leak's click went
+    # A positive artist click, or a negative outside every circle, drops nothing.
+    assert keep_seed_clicks(seed, labels, radii, [(158.0, 44.0)], [1])[0] == seed
+    assert keep_seed_clicks(seed, labels, radii, [(120.0, 90.0)], [0])[0] == seed
+    assert interior_radii(m.astype(bool), [(0.0, 0.0)]) == [0.0]

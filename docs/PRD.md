@@ -295,6 +295,8 @@ class SamAdapter(Protocol):
 
 **Object IDs.** The app owns stable object IDs (`obj_0001`...). The adapter keeps a two-way map to SAM's integer IDs per session. Concept prompts return new SAM IDs, which the engine registers as new app objects and announces via `objects_added`.
 
+**Undo and corrections (decision 0012).** `job.undo` and `job.redo` hide and show the mask versions of one job; after either, SAM drops the objects the job touched. A prompt on an object the open session does not hold first replays that object's active clicks and boxes inside the session from `prompts.jsonl` (nothing written), so SAM holds the clicks it held before a reopen, an undo or a session change. The first click on a frame that already shows a mask (propagated, or from a concept prompt) starts from that mask: the adapter seeds it as a window restart does, then adds the artist's clicks (`add_points(..., base, neighbours)`); a box starts fresh.
+
 **Anchors.** Every frame with a user prompt for an object is an anchor for that object. Propagation for that object stops before the next anchor in its direction (FR-SEG-06). Locked objects are excluded from propagation.
 
 **Chunking and memory (decisions 0006, 0007).** Shots longer than `chunk_len` (PRF-R02, default 200 frames; the VRAM estimator may pick a shorter window) run in windows with a 10-frame overlap. Each window opens its own session and restarts every object still visible on its first frame (the restart frame) from the mask the previous window wrote there. SAM 3.1 has no `add_mask`, so a text group re-runs its text on the restart frame and each carried object takes the detection that overlaps its mask most (mask IoU 0.5 or more; unmatched carried objects join the click group for that window), and a click object is seeded with up to 3 clicks at the most interior points of its mask plus one per separate piece, then up to 4 correction clicks until SAM reproduces the mask (IoU 0.98). Objects empty on the restart frame are not carried. Masks inside the overlap come from the later window. The engine caps PyTorch below the free GPU memory minus the VRAM reserve (PRF-G04), so running out is a clean CUDA out-of-memory error: the engine frees the session, halves `chunk_len`, and retries once, then reports `E_OOM`.
@@ -312,6 +314,9 @@ class SamAdapter(Protocol):
 | `prompt.concept` | frame, text, score threshold | new obj ids with previews |
 | `propagate` | start, end, direction, objs | job id; progress via notifications |
 | `cancel` | job id | ack |
+| `job.undo` | job id | objects and frames touched; their versions hidden (decision 0012) |
+| `job.redo` | job id | objects and frames touched; the hidden versions shown again |
+| `job.discard` | job ids, or all undone jobs | discarded job ids; their hidden versions deleted |
 | `object.remove` | obj | ack |
 | `session.close` | none | ack |
 | `engine.capabilities` | none | GPU, compute capability, kernels and precisions available (PERFORMANCE 10) |
@@ -408,7 +413,7 @@ CREATE TABLE masks (
 CREATE TABLE jobs (id TEXT PRIMARY KEY, kind TEXT, started TEXT, finished TEXT, status TEXT, params TEXT);
 ```
 
-The current mask for (obj, frame) is the highest version. Undoing a propagation deletes the versions that job created. A cleanup command keeps only the last 3 versions per (obj, frame).
+The current mask for (obj, frame) is the highest version not written by an undone job (`jobs.status = 'undone'`). Undoing a prompt or a propagation hides the versions that job created and redo shows them again; they are deleted when the job can no longer be redone (`job.discard`: a new step after an undo, the project closed or reopened; decision 0012). A cleanup command keeps only the last 3 live versions per (obj, frame).
 
 **Logits (decision 0007).** Stored as SAM 3.1 makes them (288x288 float16 covering the whole frame, about 6 times smaller than 1/4 resolution of a UHD plate, same information) and upsampled on read exactly as SAM 3.1 does (bilinear, half-pixel centres). Blob layout (`sam3roto.store.logits`, version byte 1): zstd of magic `S3LG`, version, height and width (uint16), then float16 values in row order. The PRF-R09 threshold and export coverage (PRD 10.1 a) read them.
 
@@ -573,6 +578,8 @@ One main window, dark theme, laid out like a compositing app so Nuke and Silhoue
 
 | Action | Input | Result |
 | --- | --- | --- |
+| Pick a tool | `Q` Select, `A` Add point, `R` Remove point, `B` Box | Viewer tool |
+| Select no object | `Ctrl+D`, or click empty space in the object list | The next prompt makes a new object |
 | Add positive point | Add-point tool, left click | Prompt on current frame for selected object (or a new object if none selected) |
 | Add negative point | Remove-point tool, or Alt + left click | Negative prompt |
 | Box | Box tool, drag | Box prompt; creates an object if none selected |
@@ -587,7 +594,7 @@ One main window, dark theme, laid out like a compositing app so Nuke and Silhoue
 | Play / step | `Space`, `Left` / `Right` | Plays cached proxies |
 | Undo / redo | `Ctrl+Z` / `Ctrl+Shift+Z` | See below |
 
-**Undo model.** A `QUndoStack` holds commands for prompts, layer operations, settings, and propagation jobs. Undoing a prompt appends a `remove` line to the prompt log and restores masks from the version before it. Undoing a propagation deletes the mask versions that job wrote. Undo never deletes files on disk outside `masks.sqlite` versions.
+**Undo model (decision 0012).** A `QUndoStack` per open project, in memory only (closing the project clears it), limit 100 steps, holds commands for prompts, layer operations, settings, and propagation jobs (a cancelled job too: the frames it finished are one step). Undoing a prompt appends a `remove` line to the prompt log and hides the mask version it wrote, so the version before it shows again (`job.undo`); redoing it appends the same prompt again as a new line and shows the version again (`job.redo`). Undoing a propagation hides the mask versions that job wrote; redo is instant. Hidden versions are deleted once they can no longer be redone (`job.discard`). Undo and redo wait while a job runs (cancel it first). Undo never deletes files on disk outside `masks.sqlite` versions.
 
 **Dialogs.** New project (plate pattern, range preview, RGB source), Weights setup (path to internal share or Hugging Face token, progress, hash check), Export (type, range, objects, coverage source, naming template, destination), Preferences (machine paths: cache root, compile cache; everything performance-related lives in the Performance tab, PERFORMANCE 11).
 

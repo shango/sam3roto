@@ -9,7 +9,6 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from sam3roto.core.project import Project
-from sam3roto.core.prompts import PromptLog
 from sam3roto.ui import view_state
 from sam3roto.ui.main_window import MainWindow
 from sam3roto.ui.timeline import (
@@ -90,7 +89,8 @@ def test_strips_follow_masks_and_prompts_and_the_view_is_restored(
     win.open_project(ui_project)
     wait_until(lambda: win.session is not None)
     assert win.bridge is not None
-    PromptLog(ui_project / "prompts.jsonl").append(1003, "obj_0001", "pos_click", {"x": x, "y": y})
+    # The window is the log's only writer while the project is open (and locked).
+    win.log.append(1003, "obj_0001", "pos_click", {"x": x, "y": y})
     params = {"frame": 1003, "obj": "obj_0001", "points": [[float(x), float(y)]], "labels": [1]}
     win.bridge.call("prompt.points", params)
     win.bridge.call("propagate", {"start": 1003, "direction": "both"})

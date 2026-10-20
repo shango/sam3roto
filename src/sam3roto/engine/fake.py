@@ -47,6 +47,11 @@ class FakeSamAdapter:
         self.opened: list[tuple[int, int]] = []  # test hook: (shot index, frames) per open
         self.restarts: list[tuple[int, str, int]] = []  # test hook: (shot index, obj,
         # neighbour count) per add_mask
+        # Test hooks for decision 0012: the prompts held per object, {shot index: {"base",
+        # "points", "labels", "box"}} as the real adapter records them, and (shot index,
+        # obj, neighbour count) each time a correction started from a base mask.
+        self.held: dict[str, dict[int, dict[str, Any]]] = {}
+        self.bases: list[tuple[int, str, int]] = []
         self._gt: np.ndarray | None = None
         self.settings: dict[str, Any] = {}  # test hook: what engine.configure applied
         self.released = 0
@@ -86,6 +91,7 @@ class FakeSamAdapter:
         self.objs.clear()
         self.gt_objs.clear()
         self.group.clear()
+        self.held.clear()
         if self.gt_plate is not None:
             h, w = read(frames_dir / "00000.jpg").shape[:2]
             gt = self.gt_plate[self.first : self.first + frame_count].astype(np.uint8)
@@ -97,10 +103,31 @@ class FakeSamAdapter:
         assert self.frames_dir is not None
         return read(self.frames_dir / f"{i:05d}.jpg")
 
+    def _hold(self, frame: int, obj: str) -> dict[str, Any]:
+        return self.held.setdefault(obj, {}).setdefault(
+            self.first + frame, {"base": None, "points": [], "labels": [], "box": None}
+        )
+
     def add_points(
-        self, frame: int, obj: str, pts: list[tuple[float, float]], labels: list[int]
+        self,
+        frame: int,
+        obj: str,
+        pts: list[tuple[float, float]],
+        labels: list[int],
+        base: np.ndarray | None = None,
+        neighbours: Sequence[np.ndarray] = (),
     ) -> MaskResult:
+        """Like SAM: a positive click inside the ground truth gives its mask. Otherwise the
+        frame's base mask (decision 0012 item 3, kept from the first prompt on the frame)
+        or nothing; negative clicks cut a small disc."""
+        fresh = self.first + frame not in self.held.get(obj, {})
+        held = self._hold(frame, obj)
+        if fresh and base is not None and base.any():
+            held["base"] = base.astype(bool)
+            self.bases.append((self.first + frame, obj, len(neighbours)))
+        held["points"], held["labels"] = list(pts), list(labels)
         pos = [p for p, lab in zip(pts, labels, strict=True) if lab == 1]
+        start = held["base"]
         if self._gt is not None:
             gt = self._gt[frame]
             hit = any(
@@ -108,12 +135,15 @@ class FakeSamAdapter:
                 for x, y in pos
                 if 0 <= int(y) < gt.shape[0] and 0 <= int(x) < gt.shape[1]
             )
-            mask = gt.copy() if hit else np.zeros_like(gt)
             if hit:
+                mask = gt.copy()
+            else:
+                mask = np.zeros_like(gt) if start is None else start.copy()
+            if hit or start is not None:
                 self.gt_objs.add(obj)
         else:
             img = self._frame(frame)
-            mask = np.zeros(img.shape[:2], bool)
+            mask = np.zeros(img.shape[:2], bool) if start is None else start.copy()
             for x, y in pos:
                 ff = np.zeros((img.shape[0] + 2, img.shape[1] + 2), np.uint8)
                 cv2.floodFill(
@@ -134,6 +164,7 @@ class FakeSamAdapter:
         return MaskResult(obj, mask, fake_logits(mask), 1.0)
 
     def add_box(self, frame: int, obj: str, box: tuple[float, float, float, float]) -> MaskResult:
+        self._hold(frame, obj)["box"] = tuple(box)
         x0, y0, x1, y1 = (round(v) for v in box)
         if self._gt is not None:
             mask = np.zeros_like(self._gt[frame])
@@ -165,6 +196,8 @@ class FakeSamAdapter:
     def rename_object(self, old: str, new: str) -> None:
         self.objs[new] = self.objs.pop(old)
         self.group[new] = self.group.pop(old, None)
+        if old in self.held:
+            self.held[new] = self.held.pop(old)
         if old in self.gt_objs:
             self.gt_objs.discard(old)
             self.gt_objs.add(new)
@@ -212,6 +245,7 @@ class FakeSamAdapter:
         self.objs.pop(obj, None)
         self.gt_objs.discard(obj)
         self.group.pop(obj, None)
+        self.held.pop(obj, None)
 
     def close(self) -> None:
         self.objs.clear()

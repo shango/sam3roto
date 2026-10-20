@@ -71,6 +71,19 @@ class Cancel(BaseModel):
     job: str
 
 
+class JobRef(BaseModel):
+    """`job.undo`, `job.redo` (decision 0012)."""
+
+    job: str
+
+
+class JobDiscard(BaseModel):
+    """`job.discard` (decision 0012): undone jobs that can no longer be redone."""
+
+    jobs: list[str] = Field(default_factory=list)
+    all_undone: bool = False  # every undone job (project opened, or closed)
+
+
 class ObjectRemove(BaseModel):
     obj: str
     purge: bool = False  # also delete its masks
@@ -94,6 +107,9 @@ PARAMS: dict[str, type[BaseModel]] = {
     "prompt.concept": PromptConcept,
     "propagate": Propagate,
     "cancel": Cancel,
+    "job.undo": JobRef,
+    "job.redo": JobRef,
+    "job.discard": JobDiscard,
     "object.remove": ObjectRemove,
     "session.close": Empty,
     "engine.shutdown": Empty,  # not in PRD 7; see docs/decisions/0001-engine-shutdown.md

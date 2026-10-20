@@ -1,4 +1,5 @@
-"""PRD 8: masks.sqlite versioning, job undo, cleanup, RLE, logits; PRF-R09 threshold."""
+"""PRD 8: masks.sqlite versioning, job undo and redo (FR-APP-03, decision 0012), cleanup,
+RLE, logits; PRF-R09 threshold."""
 
 from pathlib import Path
 
@@ -42,17 +43,109 @@ def test_versions_and_current(store: MaskStore) -> None:
     assert store.current_versions() == {"obj_0001": {1001: 2, 1002: 1}, "obj_0002": {1002: 1}}
 
 
+def _rows(store: MaskStore) -> int:
+    return store.db.execute("SELECT COUNT(*) FROM masks").fetchone()[0]
+
+
 def test_undo_job_restores_previous_version(store: MaskStore) -> None:
-    j1 = store.start_job("prompt")
+    """FR-APP-03, decision 0012 item 1: undo hides the job's versions (every read skips
+    them) and redo shows exactly the same ones again."""
+    j1 = store.start_job("prompt.points")
     store.put_frame(1001, {"a": _mask()}, "prompt", j1)
     j2 = store.start_job("propagate")
     store.put_frame(1001, {"a": _mask(x0=8)}, "propagate", j2)
-    store.put_frame(1002, {"a": _mask(x0=9)}, "propagate", j2)
-    assert store.undo_job(j2) == 2
+    store.put_frame(1002, {"a": _mask(x0=9), "b": _mask()}, "propagate", j2)
+    store.finish_job(j2, "cancelled")
+    assert store.undo_job(j2) == {"a": [1001, 1002], "b": [1002]}
     rec = store.get("a", 1001)
     assert rec is not None and rec.version == 1
     assert store.get("a", 1002) is None
     assert store.job_status(j2) == "undone"
+    assert store.frames("a") == [1001] and store.objects() == ["a"]
+    assert store.current_versions() == {"a": {1001: 1}}
+    assert store.frame_states() == {"a": {1001: (150, False)}}
+    assert store.frame_masks(1002, ["a", "b"]) == {}
+    assert _rows(store) == 4  # hidden, not deleted: redo is instant
+    with pytest.raises(ValueError):
+        store.undo_job(j2)
+    assert store.redo_job(j2) == {"a": [1001, 1002], "b": [1002]}
+    assert store.job_status(j2) == "cancelled"  # its status before the undo
+    rec = store.get("a", 1002)
+    assert rec is not None and rec.version == 1
+    np.testing.assert_array_equal(rec.mask, _mask(x0=9))
+    assert store.current_versions() == {"a": {1001: 2, 1002: 1}, "b": {1002: 1}}
+    with pytest.raises(ValueError):
+        store.redo_job(j2)  # not undone
+    with pytest.raises(KeyError):
+        store.undo_job("nope")
+
+
+def test_discard_deletes_undone_versions(store: MaskStore) -> None:
+    """Decision 0012 item 1: an undone job that can no longer be redone is deleted for
+    good; live jobs are never discarded."""
+    j1 = store.start_job("propagate")
+    store.put_frame(1, {"a": _mask()}, "propagate", j1)
+    j2 = store.start_job("prompt.points")
+    store.put_frame(1, {"a": _mask(x0=8)}, "prompt", j2)
+    j3 = store.start_job("prompt.points")
+    store.put_frame(2, {"a": _mask(x0=8)}, "prompt", j3)
+    with pytest.raises(ValueError):
+        store.discard_job(j2)  # live
+    store.undo_job(j2)
+    assert store.discard_job(j2) == 1
+    assert store.job_status(j2) == "discarded"
+    assert store.discard_job(j2) == 0  # twice is harmless
+    assert _rows(store) == 2
+    store.undo_job(j3)
+    store.undo_job(j1)
+    assert sorted(store.discard_undone()) == sorted([j1, j3])
+    assert _rows(store) == 0 and store.discard_undone() == []
+
+
+def test_versions_after_an_undo_are_current(store: MaskStore) -> None:
+    j1 = store.start_job("propagate")
+    store.put_frame(1, {"a": _mask()}, "propagate", j1)
+    j2 = store.start_job("prompt.points")
+    store.put_frame(1, {"a": _mask(x0=8)}, "prompt", j2)
+    store.undo_job(j2)
+    j3 = store.start_job("prompt.points")
+    assert store.put_frame(1, {"a": _mask(x0=9)}, "prompt", j3) == {"a": 3}
+    rec = store.get("a", 1)
+    assert rec is not None and rec.version == 3
+    assert store.cleanup(keep=1) == 1  # live versions only: the hidden one stays
+    assert store.db.execute("SELECT version FROM masks ORDER BY version").fetchall() == [
+        (2,),
+        (3,),
+    ]
+
+
+def test_base_is_the_mask_on_screen_before_the_first_click(store: MaskStore) -> None:
+    """Decision 0012 item 3: a correction starts from the frame's last mask that no click
+    or box made, written before the frame's first live click or box."""
+    assert store.base("a", 1) is None
+    j1 = store.start_job("propagate")
+    store.put_frame(1, {"a": _mask()}, "propagate", j1)
+    store.put_frame(2, {"a": _mask()}, "propagate", j1)
+    j2 = store.start_job("propagate")
+    store.put_frame(1, {"a": _mask(x0=7)}, "propagate", j2)
+    base = store.base("a", 1)
+    assert base is not None and base.version == 2
+    np.testing.assert_array_equal(base.mask, _mask(x0=7))
+    j3 = store.start_job("prompt.points")
+    store.put_frame(1, {"a": _mask(x0=8)}, "prompt", j3)
+    j4 = store.start_job("prompt.box")
+    store.put_frame(1, {"a": _mask(x0=9)}, "prompt", j4)
+    base = store.base("a", 1)
+    assert base is not None and base.version == 2  # still the one before the clicks
+    store.undo_job(j2)
+    base = store.base("a", 1)
+    assert base is not None and base.version == 1
+    store.undo_job(j1)
+    assert store.base("a", 1) is None  # only clicks left on that frame
+    jc = store.start_job("prompt.concept")
+    store.put_frame(3, {"a": _mask()}, "prompt", jc)
+    base = store.base("a", 3)
+    assert base is not None and base.source == "prompt"  # a concept mask is on screen too
 
 
 def test_cleanup_keeps_last_three(store: MaskStore) -> None:

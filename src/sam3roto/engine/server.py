@@ -50,6 +50,7 @@ ADAPTER_KEYS = frozenset(
         "hotstart_delay",
     }
 )
+CLICK_PROMPTS = ("pos_click", "neg_click", "box")  # prompt log kinds a pick-up replays
 NOT_YET = {
     "long_edge": "set when the project is created (sam3roto-cli new --long-edge); changing it "
     "rebuilds the model frames and marks masks stale, which comes with M2",
@@ -352,25 +353,79 @@ class Engine:
             "score": r.score,
         }
 
-    def prompt_points(self, p: P.PromptPoints) -> dict[str, Any]:
+    def _base(self, obj: str, frame: int) -> tuple[Any, list[Any]]:
+        """The mask a correction on (obj, frame) starts from, with every other object's mask
+        on that frame as neighbours (decision 0012 item 3); (None, []) if there is none."""
+        _, store, _ = self._need_session()
+        rec = store.base(obj, frame)
+        if rec is None or not rec.mask.any():
+            return None, []
+        return rec.mask, [m for o, m in self._masks_at(frame).items() if o != obj]
+
+    def _send_points(
+        self, frame: int, obj: str, pts: list[tuple[float, float]], labels: list[int]
+    ) -> MaskResult:
         _, _, mf = self._need_session()
+        base, neighbours = self._base(obj, frame)
+        scaled = [(x * mf.scale, y * mf.scale) for x, y in pts]
+        return self.adapter.add_points(self._idx(frame), obj, scaled, labels, base, neighbours)
+
+    def _send_box(self, frame: int, obj: str, box: tuple[float, float, float, float]) -> MaskResult:
+        _, _, mf = self._need_session()
+        x0, y0, x1, y1 = (v * mf.scale for v in box)
+        return self.adapter.add_box(self._idx(frame), obj, (x0, y0, x1, y1))
+
+    def _pick_up(self, obj: str, frame: int, kind: str) -> None:
+        """Before a prompt on an object the open session does not hold (a new engine, an
+        undo or redo, a new session): replay its active clicks and boxes inside the session
+        from the prompt log, writing nothing, so SAM holds what it held before (decision
+        0012 item 3). On `frame` only the other kind is replayed; the request sets `kind`."""
+        if obj in self.seeded or self.session is None:
+            return
+        lo, hi = self.session
+        held: dict[int, dict[str, Any]] = {}  # frame -> its prompt, kinds in log order
+        for pr in self._prompts().active():
+            if pr.obj != obj or not lo <= pr.frame <= hi or pr.kind not in CLICK_PROMPTS:
+                continue
+            h = held.setdefault(pr.frame, {"order": [], "points": [], "labels": []})
+            k = "box" if pr.kind == "box" else "points"
+            if k not in h["order"]:
+                h["order"].append(k)  # the frame's first kind decides whether it has a base
+            if k == "box":
+                h["box"] = tuple(float(v) for v in pr.data["box"])
+            else:
+                h["points"].append((float(pr.data["x"]), float(pr.data["y"])))
+                h["labels"].append(1 if pr.kind == "pos_click" else 0)
+        for f in sorted(held):
+            h = held[f]
+            for k in h["order"]:
+                if f == frame and k == kind:
+                    continue
+                if k == "box":
+                    self._send_box(f, obj, h["box"])
+                else:
+                    self._send_points(f, obj, h["points"], h["labels"])
+        self.seeded.add(obj)
+
+    def prompt_points(self, p: P.PromptPoints) -> dict[str, Any]:
+        self._need_session()
         self.apply_pending()
         if len(p.points) != len(p.labels):
             raise RpcError("E_PARAMS", "points and labels differ in length")
         self._check_unlocked(p.obj)
         self._session_for(p.frame)
-        pts = [(x * mf.scale, y * mf.scale) for x, y in p.points]
-        r = self.adapter.add_points(self._idx(p.frame), p.obj, pts, p.labels)
+        self._pick_up(p.obj, p.frame, "points")
+        r = self._send_points(p.frame, p.obj, list(p.points), p.labels)
         self.seeded.add(p.obj)
         return self._write_prompt_mask(p.frame, r, "prompt.points")
 
     def prompt_box(self, p: P.PromptBox) -> dict[str, Any]:
-        _, _, mf = self._need_session()
+        self._need_session()
         self.apply_pending()
         self._check_unlocked(p.obj)
         self._session_for(p.frame)
-        x0, y0, x1, y1 = (v * mf.scale for v in p.box)
-        r = self.adapter.add_box(self._idx(p.frame), p.obj, (x0, y0, x1, y1))
+        self._pick_up(p.obj, p.frame, "box")
+        r = self._send_box(p.frame, p.obj, p.box)
         self.seeded.add(p.obj)
         return self._write_prompt_mask(p.frame, r, "prompt.box")
 
@@ -418,6 +473,66 @@ class Engine:
         if p.purge:
             store.delete_object(p.obj)
         return {}
+
+    # Undo and redo (FR-APP-03, decision 0012) ----------------------------------------
+
+    def _forget(self, touched: Mapping[str, list[int]]) -> None:
+        """SAM drops the objects a job touched (and so its memory of the frames it tracked
+        for them); their next prompt picks them up from the record (`_pick_up`), their next
+        propagation restarts them from their stored masks."""
+        for obj in touched:
+            if self.session is not None:
+                self.adapter.remove_object(obj)
+            self.seeded.discard(obj)
+
+    def _announce(self, touched: Mapping[str, list[int]]) -> None:
+        """`mask_ready` for every frame whose current masks changed, with the version now
+        current there (0 when nothing is left)."""
+        _, store, _ = self._need_session()
+        by_frame: dict[int, list[str]] = {}
+        for obj, frames in touched.items():
+            for f in frames:
+                by_frame.setdefault(f, []).append(obj)
+        for f in sorted(by_frame):
+            objs = by_frame[f]
+            versions = [rec.version for o in objs if (rec := store.get(o, f)) is not None]
+            self.notify("mask_ready", frame=f, objs=objs, version=max(versions, default=0))
+
+    def _job_change(self, job: str, redo: bool) -> dict[str, Any]:
+        _, store, _ = self._need_session()
+        try:
+            touched = store.redo_job(job) if redo else store.undo_job(job)
+        except KeyError:
+            raise RpcError("E_PARAMS", f"unknown job {job}") from None
+        except ValueError as e:
+            raise RpcError("E_PARAMS", str(e)) from None
+        self._forget(touched)
+        self._announce(touched)
+        return {"job": job, "objs": touched}
+
+    def job_undo(self, p: P.JobRef) -> dict[str, Any]:
+        """Hide the job's mask versions (the UI has logged the undo of its prompt first)."""
+        return self._job_change(p.job, redo=False)
+
+    def job_redo(self, p: P.JobRef) -> dict[str, Any]:
+        """Show an undone job's versions again (the UI has logged its prompt again)."""
+        return self._job_change(p.job, redo=True)
+
+    def job_discard(self, p: P.JobDiscard) -> dict[str, Any]:
+        """Delete undone jobs' versions for good; they can no longer be redone."""
+        _, store, _ = self._need_session()
+        for job in p.jobs:  # check them all before deleting anything
+            status = store.job_status(job)
+            if status is None:
+                raise RpcError("E_PARAMS", f"unknown job {job}")
+            if status not in ("undone", "discarded"):
+                raise RpcError("E_PARAMS", f"job {job} is {status}: only undone jobs")
+        done = store.discard_undone() if p.all_undone else []
+        for job in p.jobs:
+            if store.job_status(job) == "undone":
+                store.discard_job(job)
+                done.append(job)
+        return {"discarded": done}
 
     def propagate(self, p: P.Propagate, reply: Callable[[Any], None]) -> None:
         _, store, mf = self._need_session()
@@ -739,6 +854,9 @@ def dispatch(engine: Engine, method: str, params: BaseModel) -> Any:
         "prompt.box": engine.prompt_box,
         "prompt.concept": engine.prompt_concept,
         "object.remove": engine.object_remove,
+        "job.undo": engine.job_undo,
+        "job.redo": engine.job_redo,
+        "job.discard": engine.job_discard,
         "session.close": lambda _: engine.session_close(),
         "engine.release_gpu": lambda _: engine.release_gpu(),
     }

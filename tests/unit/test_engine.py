@@ -89,8 +89,9 @@ def _center(frame: int) -> tuple[float, float]:
 
 
 def _click(eng: Engine, frame: int, obj: str = "obj_0001") -> dict[str, Any]:
-    PromptLog(eng.folder / "prompts.jsonl").append(frame, obj, "pos_click")  # type: ignore[operator]
-    p = P.PromptPoints(frame=frame, obj=obj, points=[_center(frame)], labels=[1])
+    x, y = _center(frame)
+    PromptLog(eng.folder / "prompts.jsonl").append(frame, obj, "pos_click", {"x": x, "y": y})  # type: ignore[operator]
+    p = P.PromptPoints(frame=frame, obj=obj, points=[(x, y)], labels=[1])
     return eng.prompt_points(p)
 
 
@@ -711,3 +712,150 @@ def test_cli_warns_above_500_frames(tmp_path: Path, capsys: pytest.CaptureFixtur
         == 0
     )
     assert "outside the verified range" in capsys.readouterr().err
+
+
+# Undo, redo and corrections (FR-APP-03, decision 0012) ------------------------------
+
+
+def _ui_click(
+    eng: Engine, frame: int, xy: tuple[float, float], label: int = 1, obj: str = "obj_0001"
+) -> dict[str, Any]:
+    """As the UI does it: log the click, then send every active click of that object on
+    that frame (`prompt.points` replaces the frame's points)."""
+    log = PromptLog(eng.folder / "prompts.jsonl")  # type: ignore[operator]
+    kind = "pos_click" if label else "neg_click"
+    seq = log.append(frame, obj, kind, {"x": xy[0], "y": xy[1]}).seq
+    mine = [
+        p
+        for p in log.active()
+        if p.obj == obj and p.frame == frame and p.kind in ("pos_click", "neg_click")
+    ]
+    points = [(float(p.data["x"]), float(p.data["y"])) for p in mine]
+    labels = [1 if p.kind == "pos_click" else 0 for p in mine]
+    r = eng.prompt_points(P.PromptPoints(frame=frame, obj=obj, points=points, labels=labels))
+    return {**r, "seq": seq}
+
+
+def _fake(eng: Engine) -> FakeSamAdapter:
+    assert isinstance(eng.adapter, FakeSamAdapter)
+    return eng.adapter
+
+
+def _area(store: MaskStore, frame: int, obj: str = "obj_0001") -> int:
+    rec = store.get(obj, frame)
+    return 0 if rec is None else int(rec.mask.sum())
+
+
+def test_undo_and_redo_a_correction_and_a_propagation(shot_dir: Path, project: Path) -> None:
+    """Decision 0012 items 1 and 2: undo shows the version before the job again and SAM
+    forgets the object; redo gives back exactly the same masks."""
+    eng, rec = _engine(shot_dir)
+    eng.session_open(P.SessionOpen(project=str(project)))
+    store = eng.store
+    assert store is not None
+    _ui_click(eng, 1010, _center(1010))
+    prop = _propagate(eng, start=1010, direction="fwd")["job"]
+    shown = store.get("obj_0001", 1015)
+    assert shown is not None and shown.source == "propagate"
+    fix = _ui_click(eng, 1015, _center(1015), label=0)  # a correction on a propagated frame
+    fixed = store.get("obj_0001", 1015)
+    assert fixed is not None and fixed.version == shown.version + 1
+    assert 0 < fixed.mask.sum() < shown.mask.sum()  # the propagated mask minus a disc
+    log = PromptLog(project / "prompts.jsonl")
+    log.remove(fix["seq"])  # the UI logs the undo first
+    rec.msgs.clear()
+    r = eng.job_undo(P.JobRef(job=fix["job"]))
+    assert r["objs"] == {"obj_0001": [1015]}
+    back = store.get("obj_0001", 1015)
+    assert back is not None and back.version == shown.version
+    np.testing.assert_array_equal(back.mask, shown.mask)
+    assert [(m["frame"], m["objs"]) for m in rec.of("mask_ready")] == [(1015, ["obj_0001"])]
+    assert "obj_0001" not in eng.seeded and "obj_0001" not in _fake(eng).held
+    log.append(1015, "obj_0001", "neg_click", {"x": _center(1015)[0], "y": _center(1015)[1]})
+    eng.job_redo(P.JobRef(job=fix["job"]))
+    again = store.get("obj_0001", 1015)
+    assert again is not None and again.version == fixed.version
+    np.testing.assert_array_equal(again.mask, fixed.mask)
+    # Back through the stack: the correction, then the propagation.
+    eng.job_undo(P.JobRef(job=fix["job"]))
+    rec.msgs.clear()
+    r = eng.job_undo(P.JobRef(job=prop))
+    assert r["objs"] == {"obj_0001": list(range(1011, LAST + 1))}
+    assert store.frames("obj_0001") == [1010]
+    assert [m["frame"] for m in rec.of("mask_ready")] == list(range(1011, LAST + 1))
+    assert all(m["version"] == 0 for m in rec.of("mask_ready"))  # nothing left there
+    done = eng.job_discard(P.JobDiscard(all_undone=True))
+    assert sorted(done["discarded"]) == sorted([fix["job"], prop])
+    assert store.db.execute("SELECT COUNT(*) FROM masks").fetchone()[0] == 1
+
+
+def test_correction_after_reopen_starts_from_the_mask_on_screen(
+    shot_dir: Path, project: Path
+) -> None:
+    """Decision 0012 item 3: a new engine has forgotten the shot. The object's prompts are
+    replayed from the log (nothing written), and a lone negative click on a propagated
+    frame starts from the mask the artist sees instead of from nothing."""
+    eng, _ = _engine(shot_dir)
+    eng.session_open(P.SessionOpen(project=str(project)))
+    _ui_click(eng, 1010, _center(1010))
+    _propagate(eng, start=1010, direction="fwd")
+    eng.session_close()
+    eng2, _ = _engine(shot_dir)
+    eng2.session_open(P.SessionOpen(project=str(project)))
+    store, fake = eng2.store, _fake(eng2)
+    assert store is not None
+    shown = _area(store, 1020)
+    cx, cy = _center(1020)
+    _ui_click(eng2, 1020, (cx, cy), label=0)
+    assert fake.bases == [(1020 - FIRST, "obj_0001", 0)]  # the other object has no mask
+    got = store.get("obj_0001", 1020)
+    assert got is not None and 0.8 * shown < got.mask.sum() < shown
+    assert not got.mask[round(cy), round(cx)]
+    assert sorted(fake.held["obj_0001"]) == [1010 - FIRST, 1020 - FIRST]  # 1010 replayed
+    first = store.get("obj_0001", 1010)
+    assert first is not None and first.version == 1  # the replay writes nothing
+    _ui_click(eng2, 1020, (cx + 8, cy), label=0)  # a second click keeps the same start
+    assert len(fake.bases) == 1
+    assert _area(store, 1020) < got.mask.sum()
+
+
+def test_a_box_starts_fresh_and_replays_keep_both_kinds(shot_dir: Path, project: Path) -> None:
+    """Decision 0012 item 3: a box says where the object is, so it never starts from the
+    stored mask; replaying a frame with a box and clicks restores both."""
+    eng, _ = _engine(shot_dir)
+    eng.session_open(P.SessionOpen(project=str(project)))
+    _ui_click(eng, 1010, _center(1010))
+    _propagate(eng, start=1010, direction="fwd")
+    eng.session_close()
+    eng2, _ = _engine(shot_dir)
+    eng2.session_open(P.SessionOpen(project=str(project)))
+    cx, cy = _center(1020)
+    box = (cx - 50, cy - 50, cx + 50, cy + 50)
+    PromptLog(project / "prompts.jsonl").append(1020, "obj_0001", "box", {"box": list(box)})
+    eng2.prompt_box(P.PromptBox(frame=1020, obj="obj_0001", box=box))
+    assert _fake(eng2).bases == []
+    eng2.session_close()
+    eng3, _ = _engine(shot_dir)
+    eng3.session_open(P.SessionOpen(project=str(project)))
+    _ui_click(eng3, 1020, (cx, cy), label=0)
+    held = _fake(eng3).held["obj_0001"][1020 - FIRST]
+    assert held["box"] == box and held["labels"] == [0] and held["base"] is None
+
+
+def test_job_requests_refuse_unknown_and_live_jobs(shot_dir: Path, project: Path) -> None:
+    from sam3roto.engine.server import dispatch
+
+    eng, _ = _engine(shot_dir)
+    eng.session_open(P.SessionOpen(project=str(project)))
+    job = _ui_click(eng, 1010, _center(1010))["job"]
+    for method, params in (
+        ("job.undo", P.JobRef(job="nope")),
+        ("job.redo", P.JobRef(job=job)),  # not undone
+        ("job.discard", P.JobDiscard(jobs=[job])),  # live masks are never discarded
+        ("job.discard", P.JobDiscard(jobs=["nope"])),
+    ):
+        with pytest.raises(RpcError) as e:
+            dispatch(eng, method, params)
+        assert e.value.name == "E_PARAMS", method
+    assert dispatch(eng, "job.undo", P.JobRef(job=job))["objs"] == {"obj_0001": [1010]}
+    assert dispatch(eng, "job.discard", P.JobDiscard(jobs=[job])) == {"discarded": [job]}

@@ -1,8 +1,10 @@
 """`masks.sqlite`: per-object, per-frame, versioned masks (PRD 8).
 
 The engine is the only writer. Readers (UI) open their own connection; WAL mode lets them
-read while the engine writes. Every write belongs to a job, so undoing a prompt or a
-propagation deletes exactly the versions that job wrote.
+read while the engine writes. Every write belongs to a job. Undoing a job hides exactly the
+versions it wrote (every read skips them, so the version before is current again) and
+redoing it shows them again; they are deleted once the job can no longer be redone
+(`discard_job`, decision 0012 item 1).
 """
 
 import json
@@ -38,6 +40,11 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE INDEX IF NOT EXISTS masks_job ON masks(job);
 """
 SOURCES = ("prompt", "propagate", "merge", "split")
+# Job kinds of the artist's clicks and boxes: a correction starts from the mask that was
+# on screen before the frame's first one (`base`, decision 0012 item 3).
+CLICK_KINDS = ("prompt.points", "prompt.box")
+# The versions every read sees: those of jobs that are not undone.
+LIVE = "(job IS NULL OR job NOT IN (SELECT id FROM jobs WHERE status = 'undone'))"
 
 
 @dataclass(frozen=True)
@@ -99,13 +106,75 @@ class MaskStore:
         row = self.db.execute("SELECT status FROM jobs WHERE id = ?", (job,)).fetchone()
         return row[0] if row else None
 
-    def undo_job(self, job: str) -> int:
-        """Delete every mask version `job` wrote. Returns the number of rows removed."""
+    def job_kind(self, job: str) -> str | None:
+        row = self.db.execute("SELECT kind FROM jobs WHERE id = ?", (job,)).fetchone()
+        return row[0] if row else None
+
+    def job_frames(self, job: str) -> dict[str, list[int]]:
+        """{obj: frames} of every version `job` wrote, hidden or not."""
+        out: dict[str, list[int]] = {}
+        for obj, frame in self.db.execute(
+            "SELECT obj, frame FROM masks WHERE job = ? ORDER BY obj, frame", (job,)
+        ):
+            out.setdefault(obj, []).append(frame)
+        return out
+
+    def _job_row(self, job: str) -> tuple[str, dict[str, Any]]:
+        row = self.db.execute("SELECT status, params FROM jobs WHERE id = ?", (job,)).fetchone()
+        if row is None:
+            raise KeyError(f"no job {job}")
+        return row[0], json.loads(row[1] or "{}")
+
+    def undo_job(self, job: str) -> dict[str, list[int]]:
+        """Hide every version `job` wrote; returns {obj: frames} touched. The status it had
+        is kept for `redo_job`. A job still marked running was cut off by a crash (the
+        engine runs one request at a time); its frames are undone like any other."""
         with self.db:
-            self.db.execute("BEGIN")
+            self.db.execute("BEGIN IMMEDIATE")
+            status, params = self._job_row(job)
+            if status in ("undone", "discarded"):
+                raise ValueError(f"job {job} is {status}")
+            params["undone_from"] = status
+            self.db.execute(
+                "UPDATE jobs SET status = 'undone', params = ? WHERE id = ?",
+                (json.dumps(params), job),
+            )
+        return self.job_frames(job)
+
+    def redo_job(self, job: str) -> dict[str, list[int]]:
+        """Show an undone job's versions again; returns {obj: frames} touched."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            status, params = self._job_row(job)
+            if status != "undone":
+                raise ValueError(f"job {job} is {status}, not undone")
+            before = params.pop("undone_from", "ok")
+            self.db.execute(
+                "UPDATE jobs SET status = ?, params = ? WHERE id = ?",
+                (before, json.dumps(params), job),
+            )
+        return self.job_frames(job)
+
+    def discard_job(self, job: str) -> int:
+        """Delete an undone job's versions for good (it can no longer be redone). Returns
+        the number of rows removed; 0 if it was discarded already."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            status, _ = self._job_row(job)
+            if status == "discarded":
+                return 0
+            if status != "undone":
+                raise ValueError(f"job {job} is {status}: only undone jobs are discarded")
             n = self.db.execute("DELETE FROM masks WHERE job = ?", (job,)).rowcount
-            self.db.execute("UPDATE jobs SET status = 'undone' WHERE id = ?", (job,))
+            self.db.execute("UPDATE jobs SET status = 'discarded' WHERE id = ?", (job,))
         return n
+
+    def discard_undone(self) -> list[str]:
+        """Discard every undone job (left by a crash, or the project was closed)."""
+        jobs = [r[0] for r in self.db.execute("SELECT id FROM jobs WHERE status = 'undone'")]
+        for job in jobs:
+            self.discard_job(job)
+        return jobs
 
     # Writes ---------------------------------------------------------------
 
@@ -160,10 +229,11 @@ class MaskStore:
 
     def cleanup(self, keep: int = 3) -> int:
         """Keep only the last `keep` versions per (obj, frame)."""
+        # Live versions only: hidden ones are redone or discarded.
         return self.db.execute(
-            "DELETE FROM masks WHERE version <= "
+            f"DELETE FROM masks WHERE {LIVE} AND version <= "
             "(SELECT MAX(version) FROM masks m2 WHERE m2.obj = masks.obj"
-            " AND m2.frame = masks.frame) - ?",
+            f" AND m2.frame = masks.frame AND {LIVE}) - ?",
             (keep,),
         ).rowcount
 
@@ -175,21 +245,28 @@ class MaskStore:
 
     # Reads ----------------------------------------------------------------
 
-    def get(self, obj: str, frame: int, logits: bool = False) -> MaskRecord | None:
-        """Current (highest) version for (obj, frame); `logits=True` also decodes logits."""
+    def get(
+        self, obj: str, frame: int, logits: bool = False, version: int | None = None
+    ) -> MaskRecord | None:
+        """Current (highest live) version for (obj, frame), or exactly `version`;
+        `logits=True` also decodes logits."""
         col = "logits" if logits else "NULL"
+        which, args = (
+            (LIVE, (obj, frame)) if version is None else ("version = ?", (obj, frame, version))
+        )
         row = self.db.execute(
             f"SELECT version, rle, h, w, score, source, job, stale, {col}"
-            " FROM masks WHERE obj = ? AND frame = ? ORDER BY version DESC LIMIT 1",
-            (obj, frame),
+            f" FROM masks WHERE obj = ? AND frame = ? AND {which}"
+            " ORDER BY version DESC LIMIT 1",
+            args,
         ).fetchone()
         if row is None:
             return None
-        version, counts, h, w, score, source, job, stale, blob = row
+        v, counts, h, w, score, source, job, stale, blob = row
         return MaskRecord(
             obj,
             frame,
-            version,
+            v,
             rle.decode(counts, h, w),
             score,
             source,
@@ -197,6 +274,22 @@ class MaskStore:
             bool(stale),
             logits_blob.decode(blob) if blob is not None else None,
         )
+
+    def base(
+        self, obj: str, frame: int, click_kinds: Iterable[str] = CLICK_KINDS
+    ) -> MaskRecord | None:
+        """The mask a correction on (obj, frame) starts from (decision 0012 item 3): the
+        latest live version no click or box made (a propagation, a concept prompt),
+        written before the frame's first live click or box. None if there is none."""
+        clicks = set(click_kinds)
+        rows = self.db.execute(
+            "SELECT m.version, j.kind FROM masks m LEFT JOIN jobs j ON m.job = j.id"
+            f" WHERE m.obj = ? AND m.frame = ? AND {LIVE} ORDER BY m.version",
+            (obj, frame),
+        ).fetchall()
+        first = min((v for v, kind in rows if kind in clicks), default=None)
+        below = [v for v, kind in rows if kind not in clicks and (first is None or v < first)]
+        return self.get(obj, frame, version=max(below)) if below else None
 
     def frame_states(
         self, objs: Iterable[str] | None = None
@@ -206,7 +299,8 @@ class MaskStore:
         out: dict[str, dict[int, tuple[int, bool]]] = {}
         for obj, frame, area, stale in self.db.execute(
             "SELECT m.obj, m.frame, m.area, m.stale FROM masks m JOIN"
-            " (SELECT obj, frame, MAX(version) AS v FROM masks GROUP BY obj, frame) c"
+            f" (SELECT obj, frame, MAX(version) AS v FROM masks WHERE {LIVE}"
+            " GROUP BY obj, frame) c"
             " ON m.obj = c.obj AND m.frame = c.frame AND m.version = c.v"
         ):
             if keep is None or obj in keep:
@@ -224,18 +318,19 @@ class MaskStore:
 
     def frames(self, obj: str) -> list[int]:
         rows = self.db.execute(
-            "SELECT DISTINCT frame FROM masks WHERE obj = ? ORDER BY frame", (obj,)
+            f"SELECT DISTINCT frame FROM masks WHERE obj = ? AND {LIVE} ORDER BY frame", (obj,)
         )
         return [r[0] for r in rows]
 
     def objects(self) -> list[str]:
-        return [r[0] for r in self.db.execute("SELECT DISTINCT obj FROM masks ORDER BY obj")]
+        rows = self.db.execute(f"SELECT DISTINCT obj FROM masks WHERE {LIVE} ORDER BY obj")
+        return [r[0] for r in rows]
 
     def current_versions(self, objs: Iterable[str] | None = None) -> dict[str, dict[int, int]]:
         """{obj: {frame: version}} for the export manifest."""
         out: dict[str, dict[int, int]] = {}
         for obj, frame, v in self.db.execute(
-            "SELECT obj, frame, MAX(version) FROM masks GROUP BY obj, frame"
+            f"SELECT obj, frame, MAX(version) FROM masks WHERE {LIVE} GROUP BY obj, frame"
         ):
             out.setdefault(obj, {})[frame] = v
         if objs is not None:

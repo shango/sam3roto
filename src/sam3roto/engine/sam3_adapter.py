@@ -47,6 +47,8 @@ from sam3roto.engine.sam3_compat import load_model_builder
 from sam3roto.engine.seeding import (
     NEIGHBOUR_MARGIN,
     correction_click,
+    interior_radii,
+    keep_seed_clicks,
     mask_iou,
     match_detections,
     neighbour_clicks,
@@ -122,11 +124,16 @@ _NEXT_JOB = (
 
 @dataclass
 class _Prompt:
-    """One click-group object's prompt on one frame, model-frame pixels."""
+    """One click-group object's prompt on one frame, model-frame pixels: the box, the
+    seed clicks that reproduce a stored mask (a window restart, or the mask a correction
+    starts from, decision 0012 item 3) and the artist's clicks, sent in that order."""
 
     box: tuple[float, float, float, float] | None = None
     points: list[tuple[float, float]] = field(default_factory=list)
     labels: list[int] = field(default_factory=list)
+    seed_points: list[tuple[float, float]] = field(default_factory=list)
+    seed_labels: list[int] = field(default_factory=list)
+    seed_radii: list[float] = field(default_factory=list)  # `keep_seed_clicks`
 
 
 @dataclass
@@ -448,17 +455,25 @@ class Sam31Adapter:
 
     # Click group --------------------------------------------------------------
 
-    def _send(self, obj: str, frame: int) -> dict[str, Any]:
-        """Send `obj`'s recorded prompt on `frame` to the loaded click group."""
+    def _send(self, obj: str, frame: int, seed_only: bool = False) -> dict[str, Any]:
+        """Send `obj`'s recorded prompt on `frame` to the loaded click group (only its seed
+        clicks while they are being corrected)."""
         p = self._clicks[obj].prompts[frame]
         pts: list[tuple[float, float]] = []
         labels: list[int] = []
-        if p.box is not None:
+        if p.box is not None and not seed_only:
             x0, y0, x1, y1 = p.box
             pts += [(x0, y0), (x1, y1)]
             labels += [2, 3]
-        pts += p.points
-        labels += p.labels
+        if seed_only:
+            pts += p.seed_points
+            labels += p.seed_labels
+        else:  # the artist's negatives drop the seed clicks they contradict (0012 item 3)
+            s_pts, s_labels = keep_seed_clicks(
+                p.seed_points, p.seed_labels, p.seed_radii, p.points, p.labels
+            )
+            pts += s_pts + p.points
+            labels += s_labels + p.labels
         if obj not in self._up:
             self._up[obj] = self._new_id()
         return self._req(
@@ -479,19 +494,22 @@ class Sam31Adapter:
             return
         neg = neighbour_clicks(mask, seed.neighbours, NEIGHBOUR_MARGIN * max(self.w, self.h))
         avoid = np.logical_or.reduce(seed.neighbours) if seed.neighbours else None
-        p = self._clicks[obj].prompts[frame] = _Prompt(
-            None, pts + neg, [1] * len(pts) + [0] * len(neg)
-        )
-        got, _ = self._mask(self._send(obj, frame), self._up[obj])
+        p = self._clicks[obj].prompts.setdefault(frame, _Prompt())
+        p.seed_points, p.seed_labels = pts + neg, [1] * len(pts) + [0] * len(neg)
+        got, _ = self._mask(self._send(obj, frame, seed_only=True), self._up[obj])
         for _ in range(SEED_ROUNDS):
             if mask_iou(got, mask) >= SEED_IOU:
                 break
             fix = correction_click(mask, got, avoid)
             if fix is None:
                 break
-            p.points.append(fix[0])
-            p.labels.append(fix[1])
-            got, _ = self._mask(self._send(obj, frame), self._up[obj])
+            p.seed_points.append(fix[0])
+            p.seed_labels.append(fix[1])
+            got, _ = self._mask(self._send(obj, frame, seed_only=True), self._up[obj])
+        radii = interior_radii(mask, p.seed_points)
+        p.seed_radii = [r if lab == 1 else 0.0 for r, lab in zip(radii, p.seed_labels, strict=True)]
+        if p.points or p.box is not None:
+            self._send(obj, frame)  # the artist's prompt on top of the seed
 
     def _load_clicks(self) -> None:
         """Make the click group the loaded state, rebuilding it if needed, and run any
@@ -517,20 +535,45 @@ class Sam31Adapter:
                 break
         return self._clicks.setdefault(obj, _ClickObj())
 
-    def _prompt(self, frame: int, obj: str, **change: Any) -> MaskResult:
+    def _prompt(
+        self,
+        frame: int,
+        obj: str,
+        base: np.ndarray | None = None,
+        neighbours: Sequence[np.ndarray] = (),
+        **change: Any,
+    ) -> MaskResult:
+        """Set part of `obj`'s prompt on `frame` and send it. A first prompt on a frame
+        with a `base` mask is seeded from it before the change goes on top (decision 0012
+        item 3); pending seeds run first, so seed corrections never fight the artist's
+        clicks."""
         self._ready()
         with self._ctx():
             c = self._to_clicks(obj)
+            if (
+                base is not None
+                and base.any()
+                and frame not in c.prompts
+                and all(s.frame != frame for s in c.seeds)
+            ):
+                nbs = [np.asarray(n, bool) for n in neighbours]
+                c.seeds.append(_Seed(frame, base.astype(bool), nbs))
+            self._load_clicks()
             p = c.prompts.setdefault(frame, _Prompt())
             for k, v in change.items():
                 setattr(p, k, v)
-            self._load_clicks()
             return self._result(obj, frame, self._send(obj, frame))
 
     def add_points(
-        self, frame: int, obj: str, pts: list[tuple[float, float]], labels: list[int]
+        self,
+        frame: int,
+        obj: str,
+        pts: list[tuple[float, float]],
+        labels: list[int],
+        base: np.ndarray | None = None,
+        neighbours: Sequence[np.ndarray] = (),
     ) -> MaskResult:
-        return self._prompt(frame, obj, points=list(pts), labels=list(labels))
+        return self._prompt(frame, obj, base, neighbours, points=list(pts), labels=list(labels))
 
     def add_box(self, frame: int, obj: str, box: tuple[float, float, float, float]) -> MaskResult:
         return self._prompt(frame, obj, box=tuple(box))

@@ -112,6 +112,39 @@ def correction_click(
     return (x, y), label
 
 
+def interior_radii(mask: np.ndarray, pts: list[tuple[float, float]]) -> list[float]:
+    """Each point's distance to the edge of `mask` (0 outside it): the radius of the
+    largest circle around it that stays inside the mask."""
+    m = np.ascontiguousarray(mask, dtype=np.uint8)
+    if not pts or not m.any():
+        return [0.0] * len(pts)
+    dist = cv2.distanceTransform(m, cv2.DIST_L2, 5)
+    h, w = m.shape
+    return [float(dist[min(max(int(y), 0), h - 1), min(max(int(x), 0), w - 1)]) for x, y in pts]
+
+
+def keep_seed_clicks(
+    seed: list[tuple[float, float]],
+    labels: list[int],
+    radii: list[float],
+    artist: list[tuple[float, float]],
+    artist_labels: list[int],
+) -> tuple[list[tuple[float, float]], list[int]]:
+    """Seed clicks that do not contradict the artist (decision 0012 item 3). A correction
+    starts from the mask on screen; an artist's negative click inside the circle a seed
+    positive stands for (its interior radius) says that part is not the object, so that
+    seed click is dropped. Negative seed clicks always stay."""
+    negs = [p for p, lab in zip(artist, artist_labels, strict=True) if lab == 0]
+    out_pts: list[tuple[float, float]] = []
+    out_labels: list[int] = []
+    for (x, y), lab, r in zip(seed, labels, radii, strict=True):
+        if lab == 1 and any((x - nx) ** 2 + (y - ny) ** 2 <= r * r for nx, ny in negs):
+            continue
+        out_pts.append((x, y))
+        out_labels.append(lab)
+    return out_pts, out_labels
+
+
 def mask_iou(a: np.ndarray, b: np.ndarray) -> float:
     union = np.count_nonzero(a | b)
     return 1.0 if union == 0 else np.count_nonzero(a & b) / union

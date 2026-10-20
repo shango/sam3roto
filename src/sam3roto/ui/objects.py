@@ -6,7 +6,7 @@ layer order back into the project, which the window then saves.
 """
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QDropEvent, QIcon, QPixmap
+from PySide6.QtGui import QColor, QDropEvent, QIcon, QMouseEvent, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTreeWidget, QTreeWidgetItem
 
 from sam3roto.core.project import Project
@@ -110,6 +110,13 @@ class ObjectList(QTreeWidget):
                 return
             self._names[oid] = name
         self.changed.emit()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        """A click on empty space selects no object, so the next prompt makes a new one
+        (PRD 11)."""
+        if self.itemAt(event.position().toPoint()) is None:
+            self.clearSelection()
+        super().mousePressEvent(event)
 
     def dropEvent(self, event: QDropEvent) -> None:
         super().dropEvent(event)

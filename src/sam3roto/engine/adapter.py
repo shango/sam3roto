@@ -37,9 +37,19 @@ class SamAdapter(Protocol):
     def open(self, frames_dir: Path, frame_count: int) -> None: ...
 
     def add_points(
-        self, frame: int, obj: str, pts: list[tuple[float, float]], labels: list[int]
+        self,
+        frame: int,
+        obj: str,
+        pts: list[tuple[float, float]],
+        labels: list[int],
+        base: np.ndarray | None = None,
+        neighbours: Sequence[np.ndarray] = (),
     ) -> MaskResult:
-        """Replace `obj`'s point prompts on `frame` with `pts` (1 = positive, 0 = negative)."""
+        """Replace `obj`'s point prompts on `frame` with `pts` (1 = positive, 0 = negative).
+        `base` is the mask on screen there (decision 0012 item 3): when `frame` holds no
+        prompt of `obj` yet, the prompt starts from it (seed clicks as a window restart,
+        with `neighbours` as in `add_mask`) and `pts` go on top; later calls on the frame
+        keep that start and replace only `pts`."""
         ...
 
     def add_box(self, frame: int, obj: str, box: tuple[float, float, float, float]) -> MaskResult:
