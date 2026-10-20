@@ -124,3 +124,35 @@ def test_coverage_iou_matches_full_frame_raster() -> None:
         moved = s + np.tile([dx, dy], 3)
         full = _iou(rasterize(moved, 240, 320) >= 0.5, shot.coverage[0] >= 0.5)
         assert coverage_iou(moved, shot.coverage[0]) == pytest.approx(full, abs=1e-12)
+
+
+def _straight(points: list[tuple[float, float]]) -> np.ndarray:
+    """Closed polygon as a shape: every handle on its anchor."""
+    p = np.asarray(points, np.float64)
+    return np.hstack([p, p, p])
+
+
+@pytest.mark.parametrize("shape", ["star", "car", "blob", "big", "bowtie", "speck"])
+def test_band_raster_matches_full_raster(shape: str) -> None:
+    """NFR-05 (decision 0008 approval 4): the band-limited 4x raster behind `coverage_iou` is
+    the whole-plate raster pixel for pixel, also where the plate's borders and corners cut
+    the shape and wherever the box or tiles end."""
+    from sam3roto.splines.bezier import _covered
+
+    h, w, k = 240, 320, 1
+    if shape == "bowtie":  # self-crossing: even-odd fill
+        s = _straight([(30.2, 20.7), (290.4, 200.1), (290.9, 30.3), (20.6, 210.8)])
+    elif shape == "speck":  # smaller than the band
+        s = _straight([(100.3, 100.2), (102.1, 100.6), (101.4, 102.9)])
+    else:
+        cov = _shot("blob" if shape == "big" else shape).coverage[0]
+        s = fit_shape(contour_from_mask(cov), FitSettings())
+        if shape == "big":  # long edges, many tiles
+            h, w, k = 1440, 1920, 6
+            s = s * k
+    for dx, dy in [(0, 0), (0.37, -1.71), (-150, 0), (150, 0), (0, -110), (0, 110), (-140, -100)]:
+        moved = s + np.tile([dx * k, dy * k], 3)
+        full = rasterize(moved, h, w) >= 0.5
+        for x0, y0, x1, y1 in [(0, 0, w, h), (40 * k, 30 * k, 300 * k, 200 * k), (0, 0, 64, 70)]:
+            got = _covered(moved, h, w, (x0, y0, x1, y1))
+            np.testing.assert_array_equal(got, full[y0:y1, x0:x1])

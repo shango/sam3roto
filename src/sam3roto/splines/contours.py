@@ -10,11 +10,14 @@ layer with mode "subtract".
 """
 
 from collections.abc import Callable, Sequence
+from concurrent.futures import Executor
 from dataclasses import dataclass, field
 from typing import Literal
 
 import cv2
 import numpy as np
+
+from sam3roto.splines.parallel import pmap
 
 MATCH_IOU = 0.5
 Mode = Literal["add", "subtract"]
@@ -63,11 +66,12 @@ def _warp(mask: np.ndarray, flow: np.ndarray) -> np.ndarray:
     """Move a region by its median flow (robust for matching; shapes are tracked later)."""
     if not mask.any():
         return mask
-    dx, dy = np.median(flow[mask], axis=0)
+    # One channel at a time: a boolean gather from the (H, W, 2) flow is about 15x slower.
+    dx, dy = (np.median(flow[..., c][mask]) for c in (0, 1))
     m = np.array([[1, 0, dx], [0, 1, dy]], dtype=np.float32)
     h, w = mask.shape
-    moved = cv2.warpAffine(mask.astype(np.uint8), m, (w, h), flags=cv2.INTER_NEAREST)
-    return moved.astype(bool)
+    moved = cv2.warpAffine(mask.view(np.uint8), m, (w, h), flags=cv2.INTER_NEAREST)
+    return moved.view(bool)
 
 
 def _match_score(a: np.ndarray, b: np.ndarray) -> int:
@@ -81,12 +85,13 @@ def track_regions(
     masks: Sequence[np.ndarray],
     flows: Callable[[int, int], np.ndarray],
     min_area: int = 1,
+    pool: Executor | None = None,
 ) -> list[RegionTrack]:
-    """Region tracks over frame indices 0..T-1."""
+    """Region tracks over frame indices 0..T-1 (each frame's regions on the pool if any)."""
     done: list[RegionTrack] = []
     live: list[RegionTrack] = []
-    for t, soft in enumerate(masks):
-        cur = regions(soft, min_area)
+    found = pmap(pool, lambda soft: regions(soft, min_area), masks)
+    for t, cur in enumerate(found):
         if live:
             flow = flows(t - 1, t)
             warped = [_warp(tr.masks[t - 1], flow) for tr in live]

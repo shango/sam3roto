@@ -174,6 +174,20 @@ The logits path and the stored-mask path give the same outline (IoU 0.991), and 
 
 NFR-05 asks for 10 frames/s per 32-point shape; the test that checks it uses a synthetic shape at 2K and passes. The ELOT0191 person at UHD (a box of about 2000x2000 plate px) solved at 1.0 frame/s. Half the time was the exact distance transform (SciPy). **Fixed:** OpenCV's exact transform gives the same values (within 4e-6 px) about 11 times faster: 1.0 to 1.7 frames/s. The rest is spread over the 4x-supersampled IoU of the whole shape (drift guard and metrics), contour-track warping, and silhouette registration (about 0.07 s per frame at 512 px). Getting person-sized UHD shapes to 10 frames/s needs band-limited IoU and distance fields (only the few pixels around the edge matter); proposed as follow-up work, with an NFR-05 test at UHD on a person-sized shape.
 
+**Measured in sessions 12 and 13 (approval 4, branch `m5-band-fields`).** Bench: `tools/spline_bench.py` `solve_case`, the whole spline job (`solve_object`) on a synthetic person-sized shape (blob, radius 750 px, wobbling, SAM-like edge noise, 24 frames) in an 1800x2048 crop of a UHD plate, flow precomputed; this box (8 vCPU EPYC 7543P). Every step below keeps the result exactly (oracle tests against the code it replaced):
+
+| Step | Frames/s |
+| --- | --- |
+| Before (session 12) | 1.59 |
+| Temporal smoothing only in a band around edges and changes | 1.59 (no measurable gain on this case) |
+| Fit IoU at 4x only in tiles along the outline, 1x elsewhere (59 to 15 ms a call) | 1.77 |
+| Contour-track warp: median one flow channel at a time (69 to 18 ms a frame) | 2.07 |
+| Threads inside the solve (`workers`: per-frame work, registration ahead, both directions at once) | 3.07 (4 threads), 3.26 (8 threads, key mid-shot) |
+
+**Where the time goes now.** Per frame, about 100 ms of silhouette registration (OpenCV ECC on a 512 px box, up to 100 iterations) and about 60 ms of Python-heavy tracking (handle fit, solver, prediction) run one frame after another and do not overlap well (the Python parts hold the GIL). With exact methods, 10 frames/s on a person-sized UHD shape is out of reach on this machine. Options that change results slightly, each to be measured on the real-shot gates before use: registration on a 256 px box or with a looser stop; skipping registration where it cannot help (it only counts above IoU 0.95); fewer IoU checks; a compiled handle fit. A 2K shape still meets NFR-05 (13 to 18 frames/s in the slow test).
+
+**Owner's choice (2026-10-20, approval 9):** stop at the exact methods. NFR-05's 10 frames/s stays the check for 2K shapes; person-sized UHD shapes get a regression gate at the speed reached (`tests/thresholds.toml` `[speed] uhd_person_fps` 2.5, measured 3.15 to 3.26 with threads; `test_spline_job_throughput_person_sized_at_uhd`, slow). The result-changing options above are not pursued for now.
+
 ### 9. Second real shot: ELOT0138 (measured after acceptance, current defaults)
 
 ELOT0138 (sent by the project owner, 2026-10-13): a kitchen, UHD, 1001-1240 with frames 1082, 1085 and 1086 missing (held, FR-PRJ-01 hold missing), camera locked off. Seven objects clicked on 1121 and propagated both ways in one SAM 3.1 run (`plates/ELOT0138.s3r`, 277 s for 7 objects); splines solved from key frame 1121 (`plates/b4/e138_<obj>/`).
@@ -219,6 +233,7 @@ Done on approval: items 3 and 4 are the defaults (`TrackSettings`); every spline
 6. (2026-10-14, item 6) `temporal_radius` 2 is the default (`SplineJobSettings`), completing approval 2.
 7. (2026-10-14, item 6) `handle_carry_px` 0.25 is the default (`TrackSettings`, stage 4 step 5).
 8. (2026-10-14, item 6) `key_tol` default 1.0 px instead of 0.5 (PRD 9 and FR-SPL-06 defaults changed; projects keep the value stored per object). Until decision 0010 (neighbour negatives at click restarts, approved the same day, built after A10) clears the shelf leak, the pressure cooker's real-shot gate covers 1001-1211 (`tests/unit/test_spline_real_shots.py`).
+9. (2026-10-20, item 8) UHD speed: keep the exact methods (about 3 frames/s with threads for a person-sized UHD shape), NFR-05's 10 frames/s gated at 2K, a regression gate at the UHD speed reached; merge and start M2.
 
 ## Artist-facing impact
 

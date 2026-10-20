@@ -41,7 +41,7 @@ Rule: no code path on Linux may import `torch` or `sam3`. The engine runs on Lin
 | B2 | M0 spike: SAM 3.1 on a real 2K EXR shot; write `docs/sam3_api_notes.md`; record fps and peak VRAM | M0 |
 | B3 | Real `Sam31Adapter` behind `SamAdapter`; GPU tests (`-m gpu`) (done 2026-10-13, decision 0007) | 7, 14 |
 | B3a | LTX-2.5 Alpha Gen spike (decision 0004, proposed): Alpha Gen on an ELOT0191 crop vs SAM 3.1 logits coverage; peak VRAM, time per 121-frame chunk, INT8 vs NVFP4, cached empty-prompt check, edge comparison in Nuke. **Needs an RTX 5090**, not the A4000. Build 0004 items 1 to 5 only if it wins | 2, 10.1, 0004 |
-| B4 | Revisit decision 0002 (spline flow prediction, re-key) on real SAM masks, then freeze `tests/thresholds.toml` from real measurements (ELOT0191 measured 2026-10-13, decision 0008 accepted; re-key fix built; ELOT0138 measured and `tests/thresholds.toml` frozen; real-shot gate passes on all four rigid objects (2026-10-14); key density settings built and on by default with `key_tol` 1.0 (0008 approvals 6 to 8, merged 2026-10-14); remaining follow-up: band-limited fields; cooker gate on the whole shot again and block gate added after decision 0010) | 9, 14 |
+| B4 | Revisit decision 0002 (spline flow prediction, re-key) on real SAM masks, then freeze `tests/thresholds.toml` from real measurements (ELOT0191 measured 2026-10-13, decision 0008 accepted; re-key fix built; ELOT0138 measured and `tests/thresholds.toml` frozen; real-shot gate passes on all four rigid objects (2026-10-14); key density settings built and on by default with `key_tol` 1.0 (0008 approvals 6 to 8, merged 2026-10-14); UHD speed follow-up done 2026-10-20 (exact band-limited IoU, faster contour warp, threads in the solve; 0008 approval 9); cooker gate on the whole shot again and block gate added after decision 0010) | 9, 14 |
 | B5 | UI end-to-end with real engine, named pipes (`AF_PIPE`), preflight | M2, M3 |
 | B5a | Performance wiring (M9): real `engine.capabilities` / `configure` / `release_gpu`, GPU arbiter, Performance tab and HUD, benchmark, `perf/profiles/rtx_5090.toml` from M0 measurements | PERFORMANCE, M9 |
 | B6 | Nuke (`nuke -t`) and Silhouette (MCP) round-trip tests | M6 |
@@ -65,11 +65,32 @@ Runs in parallel with Phase B. Never changes the Roto engine runtime or the torc
 
 Per PRD 17.2: one branch per milestone, `m<N>-<topic>`, merged to `main` when its exit criteria (or the Linux-achievable subset) pass. Phase A branches note which exit criteria remain for Phase B.
 
+## Roadmap to v1.0 and v1.1
+
+Given to the owner on 2026-10-20 (session 13), on request. Estimates are in Claude Code sessions; sessions 1 to 12 (2026-10-12 to 14, about 4 a day) built M0, M1, the CPU sides of M4, M6 and M9, and M5 up to its UHD speed follow-up. Not started then: the UI, the installer, 3D mode.
+
+| Order | Work | Sessions | Needs from the owner or outside |
+| --- | --- | --- | --- |
+| 1 | M5 finish: UHD spline speed (B4 follow-up, `m5-band-fields`) | 1 to 2 | nothing |
+| 2 | M2 UI (A11 against the fake engine, then B5 with the real engine over `AF_PIPE`), stability report | 6 to 9 | the owner's hands-on test (exit: an artist cuts out one object in the app) |
+| 3 | M3 partition and layers, NFR-06 check | 2 to 3 | nothing (A4500 is enough) |
+| 4 | M4 finish: export dialog, name freezing | 1 | overscan decision (PRD 16) |
+| 5 | M9 wiring (B5a): Performance tab and HUD, arbiter, VRAM preflight | 2 to 3 | RTX 5090 for its profile (half a session) |
+| 6 | M6 host round trips (B6) | 1 to 2 | Nuke and Silhouette 2026 installed and licensed on a GPU box |
+| 7 | M7 installer (A12, B7) | 2 to 3 | weights share path, code-signing cert or not, install default, a clean machine and a non-developer |
+| 8 | M8 pilot, fixes, v1.0 tag | 2 to 4 | three pilot shots, pilot artists, dates |
+
+Roto v1.0: about 17 to 27 sessions. B3a (LTX soft edges, 5090) is off the v1.0 path unless the owner wants soft edges in v1.0. 3D v1.1: C1 (CPU, about 2, any time), C0 on the 5090 (2 to 4, highest risk: pytorch3d, kaolin, spconv, gsplat on Windows sm_120; the WSL2 fallback adds about a week), C2 to C5 (8 to 12): about 12 to 18 sessions after the 5090 arrives. Time frame at 3 to 4 sessions a day: Roto feature-complete early to mid November 2026, v1.0 late November after the pilot; at 1 to 2 a day, mid-December. 3D: 2 to 4 weeks from the 5090's arrival.
+
 ## Handoff log
 
 Full session handoff: `docs/HANDOFF.md`.
 
 Newest first. One line per chunk.
+
+- 2026-10-20 (session 13, B4 UHD speed on `m5-band-fields`): roadmap and time frame given to the owner (section above). Step 2 done: `coverage_iou` renders at 4x only in tiles along the outline (1x fill elsewhere), pixel for pixel the whole-plate raster (oracle test with border and corner cuts, mutation-checked); 59 to 15 ms per call, whole job 1.59 to 1.77 frames/s, metrics identical. CPU 596 passed + 2 xfail. Step 3: `contours._warp` median per flow channel (69 to 18 ms, same values), 2.07 frames/s, CPU 597 passed + 2 xfail. Step 4: `solve_object(workers=)` thread pool for the per-frame work, registration ahead, both directions at once; same result for any worker count (test); 3.07 to 3.26 frames/s. CPU 600 passed + 2 xfail. Exact methods top out near 3.2 frames/s here (NFR-05 asks 10). Owner (decision 0008 approval 9): keep them, NFR-05 gated at 2K, UHD regression gate 2.5 frames/s; real-shot gates 5 passed; merge and start M2.
+
+- 2026-10-14 (end of session 12, paused by the owner; B4 UHD speed on `m5-band-fields`): whole-job bench `spline_bench.solve_case` (person-sized UHD crop, flows precomputed): 1.59 frames/s against NFR-05's 10, time spread over tracking (IoU checks, registration, distance fields, cleanup), region tracking and smoothing. Step 1 done: band-limited temporal smoothing, exact on thresholds and near edges (oracle test). Next steps in HANDOFF "UHD spline speed". CPU 590 passed + 2 xfail.
 
 - 2026-10-14 (session 12, decision 0010 on `m3-click-restarts`): items 1 and 2 built (neighbour negative clicks at click restarts; first windows inside the prompt session; CLI `--obj` groups), CPU 589 passed + 2 xfail, GPU restart tests plus two new ones pass. Item 3 measured on ELOT0138 (three runs) and ELOT0191 b3mix: block fixed on every frame, cooker's late change gone, island's 1121 jump is its prompt; other objects differ slightly (mean IoU 0.993 to 0.998) because restarts moved, no visible regression. Owner accepted: run A is the ELOT0138 reference, real-shot gates 5 passed (cooker whole shot, block added), GPU 18 passed; merged to `main`.
 - 2026-10-14 (session 12, A10 part 3 on `m6-host-importers`): owner asked for a comparison with LTX-2.5 Alpha Gen, then to keep the current plan (decision 0004 unchanged). Silhouette action built: `hosts/silhouette/sam3roto_sfx` (`convert` pure, `action` on `fx`), import-rules test for `hosts/` (stdlib plus `fx`, Python 3.7 syntax), CPU tests through a fake `fx`, host round trip `tests/hosts/test_silhouette_roundtrip.py` written, never run (no Silhouette); both host tests share `tests/hosts/roundtrip_shot.py`. CPU 582 passed + 2 xfail. A10's CPU side is done; owner approved merging; GPU 16 passed; `m6-host-importers` merged to `main` (M6 exit still needs the host round trips, B6). Next: decision 0010 on `m3-click-restarts`.

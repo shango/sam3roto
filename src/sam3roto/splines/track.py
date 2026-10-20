@@ -5,7 +5,8 @@ small least-squares problem pulls them onto the mask edge, and only the normal c
 of that correction is kept, so points never slide along the outline.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import Executor
 from dataclasses import dataclass, field
 
 import cv2
@@ -15,6 +16,7 @@ from scipy.optimize import least_squares
 from sam3roto.splines.bezier import coverage_iou, cubic
 from sam3roto.splines.fit import _reparam, contour_from_mask
 from sam3roto.splines.flow import sample
+from sam3roto.splines.parallel import Ahead, pmap
 
 
 @dataclass(frozen=True)
@@ -512,6 +514,26 @@ def _solve_lengths(
     return a, b
 
 
+def _contour(mask: np.ndarray) -> np.ndarray | None:
+    try:
+        return contour_from_mask(mask)
+    except ValueError:
+        return None
+
+
+def _registrations(
+    masks: Sequence[np.ndarray], key: int, direction: int
+) -> Iterator[tuple[np.ndarray, float]]:
+    """Silhouette registration of the key-frame mask to each frame, outward from `key` in
+    `direction`, each warm-started from the one before (it never depends on the tracking)."""
+    w = np.eye(2, 3)
+    t = key
+    while 0 <= t + direction < len(masks):
+        w, iou = register_silhouette(masks[key], masks[t + direction], w)
+        yield w, iou
+        t += direction
+
+
 def track(
     key_shape: np.ndarray,
     key: int,
@@ -519,11 +541,14 @@ def track(
     flows: Callable[[int, int], np.ndarray],
     settings: TrackSettings | None = None,
     cancelled: Callable[[], bool] | None = None,
+    pool: Executor | None = None,
 ) -> TrackResult:
     """Track a key-frame shape through every frame, both directions from `key`.
 
     `masks` are soft plate-resolution masks per frame index; `flows(a, b)` returns dense
-    flow from frame a to frame b in plate pixels.
+    flow from frame a to frame b in plate pixels. With a `pool` the work that does not depend
+    on the tracking runs ahead on it and the two directions run at once (`flows` is then
+    called from its threads); the result is the same.
     """
     st = settings or TrackSettings()
     t_count, n = len(masks), len(key_shape)
@@ -531,27 +556,30 @@ def track(
     preds = np.zeros((t_count, n, 2))
     shapes[key] = key_shape
     preds[key] = key_shape[:, :2]
-    hm = HandleModel(key_shape, st.handle_carry_px)
     key_pts = key_shape[:, :2]
     rest0 = np.linalg.norm(np.roll(key_pts, -1, axis=0) - key_pts, axis=1)
     perim0 = rest0.sum()
-    sds: dict[int, DistanceField] = {}
-    for direction in (1, -1):
-        hm.restart()
+    # Submitted first: the direction loops below wait for them (`Ahead`).
+    regs: dict[int, Ahead[tuple[np.ndarray, float]]] = {}
+    if st.silhouette_prior:
+        regs = {d: Ahead(pool, _registrations(masks, key, d)) for d in (1, -1)}
+    sds = pmap(pool, signed_distance, masks)
+    others = [t for t in range(t_count) if t != key]
+    contours = dict(zip(others, pmap(pool, lambda t: _contour(masks[t]), others), strict=True))
+
+    def run(direction: int) -> None:
+        hm = HandleModel(key_shape, st.handle_carry_px)
+        reg = iter(regs[direction]) if regs else None
         prev: np.ndarray | None = None
         cur = key_pts
         t = key
-        w_sil = np.eye(2, 3)
         while 0 <= t + direction < t_count:
             if cancelled and cancelled():
                 raise InterruptedError
             nxt = t + direction
-            for f in (t, nxt):
-                if f not in sds:
-                    sds[f] = signed_distance(masks[f])
             pred = predict(cur, flows(t, nxt), st, sds[t])
-            if st.silhouette_prior:
-                w_sil, sil_iou = register_silhouette(masks[key], masks[nxt], w_sil)
+            if reg is not None:
+                w_sil, sil_iou = next(reg)
                 lo, hi = st.silhouette_iou
                 c = float(np.clip((sil_iou - lo) / (hi - lo), 0.0, 1.0))
                 if c > 0.0:
@@ -561,24 +589,18 @@ def track(
             rest = rest0 * (np.linalg.norm(pp, axis=1).sum() / perim0)
             solved = solve(pred, cur, prev, sd, rest, st)
             pts = normal_snap(solved, pred, sd, ~hm.smooth)
-            try:
-                contour = contour_from_mask(masks[nxt])
-            except ValueError:
-                contour = None
-            shapes[nxt] = hm.handles(pts, contour)
+            shapes[nxt] = hm.handles(pts, contours[nxt])
             preds[nxt] = pred
             prev, cur, t = cur, pts, nxt
+
+    pmap(pool, run, (1, -1))
     # Drift guard (stage 4 step 6).
-    dist = np.zeros(t_count)
-    iou = np.ones(t_count)
-    for t in range(t_count):
-        sd = sds[t] if t in sds else signed_distance(masks[t])
-        dist[t] = float(np.mean(np.abs(sd.at(shapes[t, :, :2]))))
-        iou[t] = coverage_iou(shapes[t], masks[t])
+    dist = np.array([float(np.mean(np.abs(sds[t].at(shapes[t, :, :2])))) for t in range(t_count)])
+    iou = np.array(pmap(pool, lambda t: coverage_iou(shapes[t], masks[t]), range(t_count)))
     flagged = set(np.flatnonzero(iou < st.min_iou).tolist())
-    run = 0
+    run_len = 0
     for t in range(t_count):
-        run = run + 1 if dist[t] > st.refit_px else 0
-        if run >= st.refit_frames:
+        run_len = run_len + 1 if dist[t] > st.refit_px else 0
+        if run_len >= st.refit_frames:
             flagged.add(t)
     return TrackResult(shapes, preds, sorted(flagged), dist, iou)

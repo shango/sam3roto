@@ -10,6 +10,7 @@ across the shape (decision 0008, the ELOT0191 person).
 """
 
 from collections.abc import Callable, Sequence
+from concurrent.futures import Executor
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -162,10 +163,11 @@ def track_with_rekeys(
     flows: Callable[[int, int], np.ndarray],
     fit: FitSettings,
     settings: TrackSettings | None = None,
+    pool: Executor | None = None,
 ) -> RekeyResult:
     """Track from `key`, refitting at each re-key frame (frame indices into `masks`)."""
     t_count = len(masks)
-    base = track(key_shape, key, masks, flows, settings)
+    base = track(key_shape, key, masks, flows, settings, pool=pool)
     shapes, preds = base.shapes.copy(), base.predictions.copy()
     flags = set(base.needs_key)
     hm = HandleModel(key_shape)
@@ -189,6 +191,7 @@ def track_with_rekeys(
                 masks[lo : hi + 1],
                 lambda a, b, lo=lo: flows(a + lo, b + lo),
                 settings,
+                pool=pool,
             )
             flags = {f for f in flags if (f - r) * step < 0} | {f + lo for f in sub.needs_key}
             for t in range(lo, hi + 1):
