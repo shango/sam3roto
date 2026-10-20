@@ -8,10 +8,11 @@ pen so they stay one screen pixel wide at any zoom.
 
 import threading
 from collections import OrderedDict
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
@@ -81,6 +82,11 @@ class MaskOverlays(QObject):
         # A result is dropped if its frame's masks (or all styles) changed while it was built.
         self._epoch = 0
         self._frame_gen: dict[int, int] = {}
+        self._closed = False  # after shutdown, requests (late timers, notifications) are dropped
+
+    def _submit(self, fn: Callable[..., None], *args: Any) -> None:
+        if not self._closed:
+            self._pool.submit(fn, *args)
 
     def get(self, frame: int, styles: Sequence[tuple[str, str]]) -> Overlay | None:
         """The overlay now if cached, else None and `ready(frame)` once it is built."""
@@ -91,7 +97,7 @@ class MaskOverlays(QObject):
                 self._cache.move_to_end(key)
                 return ov
             stamp = (self._epoch, self._frame_gen.get(frame, 0))
-        self._pool.submit(self._build, key, stamp)
+        self._submit(self._build, key, stamp)
         return None
 
     def invalidate(self, frames: Iterable[int] | None = None) -> None:
@@ -108,7 +114,7 @@ class MaskOverlays(QObject):
 
     def request_states(self) -> None:
         """Current frame states of every object, read on the worker; `states_ready` follows."""
-        self._pool.submit(self._states)
+        self._submit(self._states)
 
     def _states(self) -> None:
         if self._store is None:
@@ -136,5 +142,8 @@ class MaskOverlays(QObject):
             if self._store is not None:
                 self._store.close()
 
+        if self._closed:
+            return
+        self._closed = True
         self._pool.submit(close)
         self._pool.shutdown(wait=False)

@@ -11,6 +11,7 @@ edit becomes one step on the undo stack (`ui.undo`).
 """
 
 import json
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -56,6 +57,7 @@ from sam3roto.perf.store import effective, load_machine
 from sam3roto.ui import view_state
 from sam3roto.ui.bridge import Done, EngineBridge
 from sam3roto.ui.frames import MODEL, PLATE, FrameLoader
+from sam3roto.ui.new_project import NewProjectDialog
 from sam3roto.ui.objects import ObjectList
 from sam3roto.ui.overlays import MaskOverlays
 from sam3roto.ui.timeline import Strip, TimelinePanel, strip_states
@@ -80,6 +82,8 @@ AUTOSAVE_MS = 60_000  # PRD 12: every 60 s while dirty, besides after every comm
 CLICKS = ("pos_click", "neg_click")
 DIRECTIONS = {"fwd": "Propagate forward", "bwd": "Propagate backward", "both": "Propagate both"}
 STARTING = "starting"  # self.job while a propagate request waits for its job id
+BANNER = "#7a4a00"  # engine-stopped banner (FR-APP-02)
+RESTART_QUIET_S = 30.0  # an engine lost again this soon after a restart waits for the artist
 
 
 def engine_settings(project: Project) -> dict[str, Any]:
@@ -114,6 +118,7 @@ class MainWindow(QMainWindow):
         self._early_done: dict[str, dict[str, Any]] = {}  # job_done before its id came
         self._layers: dict[str, Any] = {}  # layer state after the last edit (LayerStep)
         self.last_message = ""  # the last status or warning text (tests read it)
+        self._restarted_at: float | None = None  # monotonic time of the last engine restart
         self.autosave = QTimer(self)
         self.autosave.setInterval(AUTOSAVE_MS)
         self.autosave.timeout.connect(self._autosave)
@@ -151,6 +156,10 @@ class MainWindow(QMainWindow):
 
     def _build_actions(self) -> None:
         file_menu = self.menuBar().addMenu("&File")
+        self.act_new = QAction("&New project...", self)
+        self.act_new.setShortcut(QKeySequence.StandardKey.New)
+        self.act_new.triggered.connect(self.new_project)
+        file_menu.addAction(self.act_new)
         self.act_open = QAction("&Open project...", self)
         self.act_open.setShortcut(QKeySequence.StandardKey.Open)
         self.act_open.triggered.connect(self._ask_open)
@@ -248,6 +257,24 @@ class MainWindow(QMainWindow):
         self.export_btn = QToolButton()
         self.export_btn.setText("Export")
         tb.addWidget(self.export_btn)
+        # FR-APP-02: a full-width banner under the toolbar when the engine stops.
+        self.addToolBarBreak()
+        self.banner = QToolBar("Engine")
+        self.banner.setObjectName("engine_banner")
+        self.banner.setMovable(False)
+        self.banner.setStyleSheet(
+            f"QToolBar {{ background: {BANNER}; }} QLabel {{ color: white; }}"
+        )
+        self.banner_text = QLabel()
+        self.banner_text.setObjectName("banner_text")
+        self.banner_text.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.banner.addWidget(self.banner_text)
+        self.banner_restart = QPushButton("Restart engine")
+        self.banner_restart.setObjectName("banner_restart")
+        self.banner_restart.clicked.connect(self.restart_engine)
+        self.banner.addWidget(self.banner_restart)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.banner)
+        self.banner.setVisible(False)
         self._session_widgets = [self.concept, self.concept_go, self.propagate_btn]
         self._session_widgets += [self.splines_btn, self.export_btn]
         for w in self._session_widgets:
@@ -330,6 +357,13 @@ class MainWindow(QMainWindow):
 
     # Projects -----------------------------------------------------------------------
 
+    def new_project(self) -> NewProjectDialog:
+        """File > New project: the dialog opens the project it creates."""
+        dlg = NewProjectDialog(self)
+        dlg.created.connect(self.open_project)
+        dlg.open()
+        return dlg
+
     def _ask_open(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, f"Open project ({PROJECT_EXT} folder)")
         if folder:
@@ -379,17 +413,24 @@ class MainWindow(QMainWindow):
             self.bridge.start()
         self.bridge.call("session.open", params, self._session_opened)
 
-    def _session_opened(self, result: Any, err: BaseException | None) -> None:
+    def _session_opened(
+        self, result: Any, err: BaseException | None, restarted: bool = False
+    ) -> None:
         self._end_job()
         if err is not None:
             self._set_engine_state(f"could not open the session: {err}")
+            if restarted:
+                self._show_banner(f"The engine restarted but could not open the shot: {err}")
             return
         self.session = result
         self._set_engine_state(f"ready, {result['frame_count']} frames")
         for w in self._session_widgets:
             w.setEnabled(True)
-        # Undone steps left by a crash can no longer be redone (decision 0012 item 1).
-        self._engine_call("job.discard", {"all_undone": True})
+        if restarted:  # the undo stack lives on: its undone steps can still be redone
+            self.banner.setVisible(False)
+            self._message("The engine was restarted; saved masks are kept")
+        else:  # undone steps left by a crash can no longer be redone (decision 0012 item 1)
+            self._engine_call("job.discard", {"all_undone": True})
         self._update_actions()
         if self.loader is not None and self.folder is not None:
             th = result["transform_hash"]
@@ -658,13 +699,50 @@ class MainWindow(QMainWindow):
             w.setVisible(False)
 
     def _engine_lost(self, why: str) -> None:
+        """FR-APP-02: a banner, then a restart; every mask written so far is kept (NFR-08).
+        A propagation cut off by the loss keeps its finished frames as one undo step. An
+        engine lost again soon after a restart waits for the artist's Restart."""
+        job, frames = self.job, self._job_frames
         self.session = None
         self.job = None
         self._end_job()
         for w in self._session_widgets:
             w.setEnabled(False)
         self._set_engine_state(f"lost ({why})")
+        if job not in (None, STARTING) and frames:
+            self._push(PropagateStep(self, str(job), self._job_text))
         self._update_actions()
+        again = (
+            self._restarted_at is not None
+            and time.monotonic() - self._restarted_at < RESTART_QUIET_S
+        )
+        if again:
+            self._show_banner(
+                f"The engine stopped again ({why}). Saved masks are kept. "
+                "See logs/engine.log in the project, then restart it."
+            )
+        else:
+            self._show_banner(f"The engine stopped ({why}). Saved masks are kept. Restarting...")
+            QTimer.singleShot(0, self.restart_engine)
+
+    def _show_banner(self, text: str) -> None:
+        self.last_message = text
+        self.banner_text.setText(text)
+        self.banner.setVisible(True)
+
+    def restart_engine(self) -> None:
+        """Start a new engine and reopen the shot (FR-APP-02)."""
+        if self.bridge is None or self.folder is None:
+            return
+        self._restarted_at = time.monotonic()
+        self._set_engine_state("restarting")
+        self.banner_text.setText("Restarting the engine...")
+        self.bridge.restart()
+        self.bridge.call(
+            "session.open",
+            {"project": str(self.folder)},
+            lambda r, e: self._session_opened(r, e, restarted=True),
+        )
 
     # Engine requests and the undo stack (decision 0012) ------------------------------
 
@@ -919,6 +997,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:
         self.playing.stop()
         self.autosave.stop()
+        self._strips_later.stop()
         self._save_view()
         if self.loader is not None:
             self.loader.shutdown()

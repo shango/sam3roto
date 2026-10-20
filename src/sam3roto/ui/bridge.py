@@ -99,6 +99,21 @@ class EngineBridge(QObject):
         if eng is not None:
             eng.stop(timeout)
 
+    def restart(self) -> None:
+        """Stop the engine and spawn a new one, both off the UI thread (FR-APP-02); `started`
+        or `lost` follows. The old engine's exit is not a loss. Runs on the immediate worker,
+        so it never waits behind a request; requests made meanwhile wait for the new engine."""
+        eng, self.engine = self.engine, None
+        self._stopping = False
+        self._settled.clear()
+
+        def run() -> None:
+            if eng is not None:
+                eng.stop()
+            self._spawn()
+
+        self._now.submit(run)
+
     def shutdown(self) -> None:
         """Stop the engine and the worker threads (the bridge is not used again)."""
         self.stop()

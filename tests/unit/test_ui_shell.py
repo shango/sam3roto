@@ -97,6 +97,30 @@ def test_bridge_stop_is_not_a_loss(
     assert not lost
 
 
+def test_bridge_restart_stops_the_old_engine_off_the_ui_thread(
+    qapp: QApplication, bridge: EngineBridge, wait_until: Any
+) -> None:
+    """FR-APP-02, NFR-01: a restart returns at once; the old engine's exit is not a loss and
+    requests made meanwhile go to the new engine."""
+    lost: list[str] = []
+    bridge.lost.connect(lost.append)
+    bridge.start()
+    wait_until(lambda: bridge.running)
+    old = bridge.engine
+    assert old is not None
+    t0 = time.monotonic()
+    bridge.restart()
+    assert time.monotonic() - t0 < 0.05
+    got: list[Any] = []
+    bridge.call("engine.status", done=lambda r, e: got.append((r, e)))
+    wait_until(lambda: bool(got))
+    assert got[0][1] is None and bridge.engine is not old
+    assert old.proc.poll() is not None
+    time.sleep(0.3)
+    qapp.processEvents()
+    assert not lost
+
+
 def test_open_project_starts_the_engine_and_session(
     fake_engine_args: list[str], ui_project: Path, wait_until: Any
 ) -> None:

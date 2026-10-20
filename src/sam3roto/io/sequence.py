@@ -60,6 +60,27 @@ def split_pattern(pattern: str) -> tuple[str, str, int]:
     raise SequenceError(f"no frame token (#### or %04d) in {pattern!r}")
 
 
+_LAST_NUMBER = re.compile(r"(\d+)(?!.*\d)")
+
+
+def pattern_from_file(path: Path) -> str:
+    """`plate.1001.exr` -> `plate.####.exr`: the last number in the file name is the frame,
+    its digits the padding (a frame picked in the New project dialog)."""
+    m = _LAST_NUMBER.search(path.name)
+    if m is None:
+        raise SequenceError(f"no frame number in {path.name!r}")
+    name = path.name[: m.start()] + "#" * len(m.group(1)) + path.name[m.end() :]
+    return str(path.with_name(name))
+
+
+def shot_name(pattern: str) -> str:
+    """A default project name: the file name before the frame token, without trailing
+    separators; the folder's name when the file name is only the frame."""
+    prefix, _, _ = split_pattern(pattern)
+    name = Path(prefix).name.rstrip("._- ")
+    return name or Path(prefix).parent.name
+
+
 def scan(pattern: str, allow_gaps: bool = False) -> Sequence:
     """Find the frames on disk for `pattern`.
 
