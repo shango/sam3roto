@@ -232,7 +232,7 @@ CONTROLS: tuple[Control, ...] = (
     _c("PRF-R01", "long_edge", "Model-frame long edge", "int", 2048, "next_job", "project", "roto",
        _T, "engine",
        "Size of the frames SAM 3.1 reads, capped at the plate. Mostly changes decode time and "
-       "disk use. Changing it marks masks stale.", lo=1024, hi=4096, unit="px"),
+       "disk use. Set when the project is created.", lo=1024, hi=4096, unit="px"),
     _c("PRF-R02", "chunk_len", "Chunk length", "int", 200, "next_job", "project", "roto", _T,
        "engine",
        "Longest propagation window. The engine uses the longest window up to this that fits the "

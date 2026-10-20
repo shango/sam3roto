@@ -52,11 +52,14 @@ from sam3roto.core.project import PROJECT_EXT, ObjectInfo, Project
 from sam3roto.core.prompts import PromptKind, PromptLog
 from sam3roto.io.frame_cache import FrameCache
 from sam3roto.io.model_frames import ModelFrames
+from sam3roto.io.model_input import rescale_gain
+from sam3roto.io.new_project import shot_gain
 from sam3roto.perf.schema import keys_for
 from sam3roto.perf.store import effective, load_machine
 from sam3roto.rpc.protocol import RpcError
 from sam3roto.ui import view_state
 from sam3roto.ui.bridge import Done, EngineBridge
+from sam3roto.ui.color_tab import ColorEdit, ColorTab
 from sam3roto.ui.frames import MODEL, PLATE, FrameLoader
 from sam3roto.ui.new_project import NewProjectDialog
 from sam3roto.ui.objects import ObjectList
@@ -75,6 +78,7 @@ from sam3roto.ui.undo import (
 )
 from sam3roto.ui.viewer import Marker, Viewer
 from sam3roto.ui.weights import WeightsDialog
+from sam3roto.ui.worker import Worker
 
 APP_NAME = "SAM 3 Roto"
 TOOLS = ("select", "add_point", "remove_point", "box")
@@ -87,6 +91,10 @@ DIRECTIONS = {"fwd": "Propagate forward", "bwd": "Propagate backward", "both": "
 STARTING = "starting"  # self.job while a propagate request waits for its job id
 BANNER = "#7a4a00"  # engine-stopped banner (FR-APP-02)
 RESTART_QUIET_S = 30.0  # an engine lost again this soon after a restart waits for the artist
+
+
+def masks(n: int) -> str:
+    return f"{n} mask" if n == 1 else f"{n} masks"
 
 
 def engine_settings(project: Project) -> dict[str, Any]:
@@ -126,6 +134,9 @@ class MainWindow(QMainWindow):
         self.preflight: PreflightPanel | None = None
         self._weights_failed = False  # the engine refused to load the weights (E_WEIGHTS)
         self._weights_dialog: WeightsDialog | None = None
+        self._recoloring = False  # a Color tab change is on its way (decision 0013)
+        self._recolor_marked = 0  # masks it flagged stale
+        self._work = Worker(self, name="window")  # file reads the window waits for
         self.autosave = QTimer(self)
         self.autosave.setInterval(AUTOSAVE_MS)
         self.autosave.timeout.connect(self._autosave)
@@ -303,9 +314,11 @@ class MainWindow(QMainWindow):
         self.shot_info = QWidget()
         self.shot_form = QFormLayout(self.shot_info)
         self.shot_values: dict[str, QLabel] = {}
+        self.color_tab = ColorTab()  # FR-COL-02
+        self.color_tab.apply_requested.connect(self.apply_color)
+        pages: dict[str, QWidget] = {"Shot info": self.shot_info, "Color": self.color_tab}
         for name in TABS:
-            page = self.shot_info if name == "Shot info" else self._placeholder(name, name)
-            self.tabs.addTab(page, name)
+            self.tabs.addTab(pages.get(name) or self._placeholder(name, name), name)
         right = QDockWidget("Properties", self)
         right.setObjectName("properties_dock")
         right.setWidget(self.tabs)
@@ -408,6 +421,8 @@ class MainWindow(QMainWindow):
         self.job = None
         self.setWindowTitle(f"{folder.name} - {APP_NAME}")
         self._show_shot_info()
+        self.color_tab.set_color(self.project.color)
+        self._recoloring = False
         self.objects.set_objects(self.project)
         self._start_viewer()
         self.autosave.start()
@@ -423,22 +438,32 @@ class MainWindow(QMainWindow):
             self.bridge.start()
         self.bridge.call("session.open", params, self._session_opened)
 
-    def _session_opened(
-        self, result: Any, err: BaseException | None, restarted: bool = False
-    ) -> None:
+    def _session_opened(self, result: Any, err: BaseException | None, why: str = "open") -> None:
+        """`why`: "open" (a project opened), "restart" (after an engine loss) or "recolor"
+        (new model frames after a Color tab change). Only a fresh open discards undone jobs;
+        otherwise the undo stack lives on and its undone steps can still be redone."""
         self._end_job()
+        if why == "recolor":
+            self._recoloring = False
         if err is not None:
             self._set_engine_state(f"could not open the session: {err}")
-            if restarted:
+            if why == "restart":
                 self._show_banner(f"The engine restarted but could not open the shot: {err}")
+            self._update_actions()
             return
         self.session = result
         self._set_engine_state(f"ready, {result['frame_count']} frames")
         for w in self._session_widgets:
             w.setEnabled(True)
-        if restarted:  # the undo stack lives on: its undone steps can still be redone
+        if why == "restart":
             self.banner.setVisible(False)
             self._message("The engine was restarted; saved masks are kept")
+        elif why == "recolor":
+            n = self._recolor_marked
+            self._message(
+                f"Model input changed; {masks(n)} marked stale" if n else "Model input changed"
+            )
+            self._refresh_strips()
         else:  # undone steps left by a crash can no longer be redone (decision 0012 item 1)
             self._engine_call("job.discard", {"all_undone": True})
         self._update_actions()
@@ -448,6 +473,8 @@ class MainWindow(QMainWindow):
                 ModelFrames.load(self.folder / "cache" / "model_frames" / th)
             )
             self.act_model_view.setEnabled(True)
+            if self.view_kind() == MODEL:
+                self._show_frame()
 
     def _show_shot_info(self) -> None:
         assert self.project is not None
@@ -751,8 +778,96 @@ class MainWindow(QMainWindow):
         self.bridge.call(
             "session.open",
             {"project": str(self.folder)},
-            lambda r, e: self._session_opened(r, e, restarted=True),
+            lambda r, e: self._session_opened(r, e, why="restart"),
         )
+
+    # Color tab (FR-COL-02, decision 0013) ---------------------------------------------
+
+    def apply_color(self, edit: ColorEdit) -> QMessageBox | None:
+        """Change the model input for the whole shot. With masks, ask first (they will be
+        marked stale; it cannot be undone); the question is returned (tests answer it)."""
+        if self.project is None or self.session is None or self.job is not None:
+            return None
+        c = self.project.color
+        if (edit.w, edit.ev, edit.knee) == (c.w, c.ev, c.knee) and not edit.recompute:
+            return None
+        fresh = sum(not stale for f in self.mask_states.values() for _, stale in f.values())
+        if not fresh:
+            self._recolor(edit)
+            return None
+        text = (
+            f"{masks(fresh)} will be marked stale. They stay visible until you propagate "
+            "again. This cannot be undone."
+        )
+        return self._ask("Change the model input", text, "Change", lambda: self._recolor(edit))
+
+    def _ask(self, title: str, text: str, yes: str, on_yes: Any) -> QMessageBox:
+        """A question that does not block the event loop (window-modal)."""
+        box = QMessageBox(QMessageBox.Icon.Question, title, text, parent=self)
+        box.setObjectName("question")
+        ok = box.addButton(yes, QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.buttonClicked.connect(lambda b: on_yes() if b is ok else None)
+        box.open()
+        return box
+
+    def _recolor(self, edit: ColorEdit) -> None:
+        """Decision 0013 item 2, in this order: the new gain (EV rescales it exactly; a new
+        w or Recompute samples the plate, off the UI thread), the engine flags every mask
+        stale, `project.json` gets the new settings, the session reopens on new frames."""
+        if self.project is None or self.session is None or self._recoloring:
+            return
+        self._recoloring = True
+        self._update_actions()
+        self._message("Changing the model input...")
+        plate, old = self.project.plate, self.project.color
+
+        def gain() -> float:
+            if edit.recompute or edit.w != old.w or old.gain is None:
+                return shot_gain(plate, edit.w, edit.ev)
+            return rescale_gain(old.gain, old.ev, edit.ev)
+
+        self._work.run(gain, lambda g, e: self._recolor_gain(edit, g, e))
+
+    def _recolor_gain(self, edit: ColorEdit, gain: Any, err: BaseException | None) -> None:
+        if err is not None:
+            self._recolor_failed(f"could not measure the exposure: {err}")
+            return
+
+        def marked(result: Any, e: BaseException | None) -> None:
+            if e is not None:
+                self._recolor_failed(str(e))
+                return
+            self._recolor_marked = int(result["marked"])
+            self._recolor_save(edit, float(gain))
+
+        self._engine_call("session.mark_stale", {}, marked)
+
+    def _recolor_save(self, edit: ColorEdit, gain: float) -> None:
+        if self.project is None or self.folder is None or self.bridge is None:
+            self._recoloring = False
+            return
+        self.project.color = replace(
+            self.project.color, w=edit.w, ev=edit.ev, knee=edit.knee, gain=gain
+        )
+        self.project.save(self.folder)
+        self._show_shot_info()
+        self.color_tab.set_color(self.project.color)
+        self.session = None  # until the new model frames are built
+        for w in self._session_widgets:
+            w.setEnabled(False)
+        self._set_engine_state("building model frames")
+        self._update_actions()
+        self.bridge.call(
+            "session.open",
+            {"project": str(self.folder)},
+            lambda r, e: self._session_opened(r, e, why="recolor"),
+        )
+
+    def _recolor_failed(self, why: str) -> None:
+        self._recoloring = False
+        self._message(f"The model input was not changed: {why}")
+        self._update_actions()
 
     # Preflight and weights (FR-APP-01) -------------------------------------------------
 
@@ -837,8 +952,9 @@ class MainWindow(QMainWindow):
 
     def _update_actions(self) -> None:
         """Undo and redo wait for running jobs and requests; propagate for a session."""
-        idle = self.session is not None and self.job is None
+        idle = self.session is not None and self.job is None and not self._recoloring
         settled = idle and self._pending == 0
+        self.color_tab.setEnabled(settled)
         self.act_undo.setEnabled(settled and self.undo.canUndo())
         self.act_redo.setEnabled(settled and self.undo.canRedo())
         self.act_undo.setText(f"&Undo {self.undo.undoText()}".rstrip())
@@ -921,6 +1037,9 @@ class MainWindow(QMainWindow):
             return False
         if self.job is not None:
             self._message("A job is running: cancel it first (Esc)")
+            return False
+        if self._recoloring:
+            self._message("The model input is changing; wait for the new model frames")
             return False
         return True
 
@@ -1066,6 +1185,7 @@ class MainWindow(QMainWindow):
         self.playing.stop()
         self.autosave.stop()
         self._strips_later.stop()
+        self._work.shutdown()
         self._save_view()
         if self.loader is not None:
             self.loader.shutdown()

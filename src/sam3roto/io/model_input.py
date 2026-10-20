@@ -16,6 +16,8 @@ SAMPLE_FRAMES = 24
 GAIN_MIN = 2.0**-8
 GAIN_MAX = 2.0**8
 REC709_LUMA = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+# PRD 6 parameter table: the artist controls' ranges (the Color tab reads them too).
+COLOR_RANGES = {"w": (0.5, 1.0), "ev": (-4.0, 4.0), "knee": (0.5, 0.95)}
 
 
 @dataclass(frozen=True)
@@ -28,12 +30,10 @@ class ColorParams:
     long_edge: int = 2048  # long-edge cap in px
 
     def __post_init__(self) -> None:
-        if not 0.5 <= self.w <= 1.0:
-            raise ValueError(f"w must be in [0.5, 1.0], got {self.w}")
-        if not -4.0 <= self.ev <= 4.0:
-            raise ValueError(f"ev must be in [-4, 4], got {self.ev}")
-        if not 0.5 <= self.knee <= 0.95:
-            raise ValueError(f"knee must be in [0.5, 0.95], got {self.knee}")
+        for name, (lo, hi) in COLOR_RANGES.items():
+            v = getattr(self, name)
+            if not lo <= v <= hi:
+                raise ValueError(f"{name} must be in [{lo:g}, {hi:g}], got {v}")
         if self.long_edge < 1024:
             raise ValueError(f"long_edge must be at least 1024, got {self.long_edge}")
 
@@ -61,6 +61,12 @@ def compute_gain(frames: Sequence[np.ndarray], w: float = 0.9, ev: float = 0.0) 
     p99 = float(np.percentile(lum, 99))
     base = GAIN_MAX if p99 <= 0.0 else float(np.clip(w / p99, GAIN_MIN, GAIN_MAX))
     return base * 2.0**ev
+
+
+def rescale_gain(gain: float, old_ev: float, new_ev: float) -> float:
+    """The gain for a new exposure offset without reading frames (decision 0013 item 3):
+    2^ev multiplies after the clamp, so this equals `compute_gain` at `new_ev`."""
+    return gain * 2.0 ** (new_ev - old_ev)
 
 
 def rolloff(v: np.ndarray, knee: float) -> np.ndarray:

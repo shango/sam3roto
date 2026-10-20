@@ -112,6 +112,7 @@ PARAMS: dict[str, type[BaseModel]] = {
     "job.discard": JobDiscard,
     "object.remove": ObjectRemove,
     "session.close": Empty,
+    "session.mark_stale": Empty,  # decision 0013: before the UI saves new colour settings
     "engine.shutdown": Empty,  # not in PRD 7; see docs/decisions/0001-engine-shutdown.md
     "engine.capabilities": Empty,  # PERFORMANCE 10
     "engine.configure": Configure,

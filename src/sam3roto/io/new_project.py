@@ -36,12 +36,19 @@ def create_project(
     )
     proj = Project(plate)
     proj.color.long_edge = long_edge
-    frames = list(range(seq.first, seq.last + 1))
-    samples = [
-        read_rgb(seq.resolve(frames[i], hold_missing), rgb_source)
-        for i in sample_frame_indices(len(frames))
-    ]
-    proj.color.gain = compute_gain(samples, proj.color.w, proj.color.ev)
+    proj.color.gain = shot_gain(plate, proj.color.w, proj.color.ev)
     proj.save(folder)
     (folder / "prompts.jsonl").touch()
     return proj
+
+
+def shot_gain(plate: PlateInfo, w: float, ev: float) -> float:
+    """PRD 6 step 2 from frames sampled across the plate: at creation, and when the artist
+    recomputes the exposure in the Color tab (FR-COL-02). Reads up to 24 frames."""
+    seq = scan(plate.pattern, allow_gaps=plate.hold_missing)
+    frames = list(range(plate.first, plate.last + 1))
+    samples = [
+        read_rgb(seq.resolve(frames[i], plate.hold_missing), plate.rgb_source)
+        for i in sample_frame_indices(len(frames))
+    ]
+    return compute_gain(samples, w, ev)

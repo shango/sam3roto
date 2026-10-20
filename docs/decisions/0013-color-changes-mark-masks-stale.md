@@ -1,6 +1,6 @@
 # 0013: How a Color tab change marks masks stale
 
-Date: 2026-10-20 (session 15). Status: **proposed**, needs the project owner's answer before the Color tab is built (M2.5b).
+Date: 2026-10-20 (session 15). Status: **accepted by the project owner 2026-10-20** (session 15: "0013 as recommended"): the proposal, not alternative B; a colour change is not an undo step; the long edge stays fixed after creation. Built in M2.5c (see "As built"). PRD 6, 7 and 11 updated.
 
 ## Problem
 
@@ -23,6 +23,14 @@ No file format change. PRD 7 gains one row; PRD 11's Color tab gets an Apply but
 ## Alternative B (automatic, not recommended now)
 
 The engine records in `masks.sqlite` (a new `meta` table) the transform hash its masks were made from, and marks masks stale itself whenever it opens a session with a different one. This catches every path (hand edits of `project.json`, a future CLI command), but it is a store format change (version, migration and fixture under the versioning rules), and older projects have to assume their masks match their current settings. It would also allow per-job hashes later, which would let an undo of a colour change un-flag masks.
+
+## As built (M2.5c)
+
+- `session.mark_stale` (`Engine.session_mark_stale`, inference worker, `E_BUSY` during a job): `MaskStore.mark_stale` flags every version, an undone job's too (a redo brings it back stale), and returns how many current masks were fresh.
+- `io.model_input.COLOR_RANGES` declares the PRD 6 ranges once (`ColorParams` and the Color tab read them); `rescale_gain` is the EV change; `io.new_project.shot_gain` samples the plate (creation and Recompute exposure).
+- `ui.color_tab.ColorTab` and `MainWindow.apply_color`: the question names how many masks it will flag; the gain is worked out on a worker, then `session.mark_stale`, then `project.json`, then `session.open` (prompts, propagation, undo and the tab wait meanwhile). The undo stack is kept.
+- The frame loader caches model frames under their folder, so the model view never shows a frame from the old model input (`FrameLoader.cached`).
+- Tests: `test_model_input.py` (ranges, rescale), `test_store.py` (stale flag), `test_engine.py` (`session.mark_stale`), `test_new_project.py`, `test_ui_viewer.py` (new model frames), `test_ui_color.py`.
 
 ## Questions for the owner
 

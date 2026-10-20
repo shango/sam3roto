@@ -28,6 +28,7 @@ def main() -> None:
     ap.add_argument("--frame", type=int)
     ap.add_argument("--model", action="store_true", help="the model view (M)")
     ap.add_argument("--size", default="1600x1000")
+    ap.add_argument("--tab", help="the right-hand tab to show, e.g. Color")
     a = ap.parse_args()
     app = QApplication([])
     apply_dark(app)
@@ -49,7 +50,10 @@ def main() -> None:
         win.act_model_view.trigger()
     loader = win.loader
     assert loader is not None
-    pump(lambda: (win.view_kind(), win.frame) in loader.cache, 60)
+    if a.tab:
+        names = [win.tabs.tabText(i) for i in range(win.tabs.count())]
+        win.tabs.setCurrentIndex(names.index(a.tab))
+    pump(lambda: loader.cached(win.view_kind(), win.frame), 60)
     pump(lambda: win._overlay_frame == win.frame, 20)  # masks, when the project has some
     pump(lambda: bool(win.mask_states) or not (a.project / "masks.sqlite").exists(), 20)
     pump(lambda: False, 0.3)

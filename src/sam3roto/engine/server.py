@@ -52,8 +52,8 @@ ADAPTER_KEYS = frozenset(
 )
 CLICK_PROMPTS = ("pos_click", "neg_click", "box")  # prompt log kinds a pick-up replays
 NOT_YET = {
-    "long_edge": "set when the project is created (sam3roto-cli new --long-edge); changing it "
-    "rebuilds the model frames and marks masks stale, which comes with M2",
+    "long_edge": "set when the project is created (New project dialog, sam3roto-cli new "
+    "--long-edge) and fixed after it (decision 0013 item 5)",
 }
 
 
@@ -337,6 +337,13 @@ class Engine:
         self.seeded.clear()
         self.folder = self.project = self.store = self.mf = None
         return {}
+
+    def session_mark_stale(self) -> dict[str, Any]:
+        """Flag every stored mask stale (FR-COL-02, decision 0013): the UI asks before it saves
+        new colour settings and reopens the session with the new model frames, so no order of
+        writes leaves changed settings with masks that look fresh."""
+        _, store, _ = self._need_session()
+        return {"marked": store.mark_stale()}
 
     def _write_prompt_mask(self, frame: int, r: MaskResult, kind: str) -> dict[str, Any]:
         _, store, _ = self._need_session()
@@ -858,6 +865,7 @@ def dispatch(engine: Engine, method: str, params: BaseModel) -> Any:
         "job.redo": engine.job_redo,
         "job.discard": engine.job_discard,
         "session.close": lambda _: engine.session_close(),
+        "session.mark_stale": lambda _: engine.session_mark_stale(),
         "engine.release_gpu": lambda _: engine.release_gpu(),
     }
     return handlers[method](params)

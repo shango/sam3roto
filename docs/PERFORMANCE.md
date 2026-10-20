@@ -83,7 +83,7 @@ Verified against upstream `sam3/model_builder.py` at the pinned commit `0570b3a`
 
 | ID | Control | Balanced default | Range | Apply | Level | Effect and notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| PRF-R01 | Model-frame long edge | 2048 px | 1024 to plate size | `next_job` | Project | PRD 6 step 5. The model itself works at 1008 px internally, so this mostly changes decode time, disk use and mask resolution before cleanup, not GPU compute. Changing it marks masks stale |
+| PRF-R01 | Model-frame long edge | 2048 px | 1024 to plate size | `next_job` | Project | PRD 6 step 5. The model itself works at 1008 px internally, so this mostly changes decode time, disk use and mask resolution before cleanup, not GPU compute. Set when the project is created and fixed after it (decision 0013 item 5) |
 | PRF-R02 | Chunk length | 200 frames | 40 to 500 | `next_job` | Project | PRD 7 chunking. The artist's ceiling: the engine uses the longest window up to it that the VRAM estimator says fits (decision 0006 item 4). Longer chunks keep memory context longer and use more VRAM (about 10 MB per frame per object on top of the model, measured in M0). OOM fallback: halve once |
 | PRF-R03 | Chunk overlap | 10 frames | 4 to 32 | `next_job` | Project | Seeding overlap between chunks |
 | PRF-R04 | Max objects per session | 16 | 1 to 128 | `restart` | Project | `max_num_objects`. VRAM grows with tracked objects. With more objects than this, the engine runs objects in groups (each group is its own pass over the range) |

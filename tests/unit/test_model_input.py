@@ -1,9 +1,12 @@
 """FR-COL-01: model-input color transform matches reference values to 1/255."""
 
+from typing import Any
+
 import numpy as np
 import pytest
 
 from sam3roto.io.model_input import (
+    COLOR_RANGES,
     GAIN_MAX,
     GAIN_MIN,
     ColorParams,
@@ -11,6 +14,7 @@ from sam3roto.io.model_input import (
     compute_gain,
     model_lut,
     model_scale,
+    rescale_gain,
     rolloff,
     sample_frame_indices,
     sanitize,
@@ -110,6 +114,30 @@ def test_color_params_ranges() -> None:
         ColorParams(knee=0.99)
     with pytest.raises(ValueError):
         ColorParams(ev=5)
+
+
+def test_color_ranges_are_declared_once() -> None:
+    """PRD 6 table; the Color tab reads its limits from here (FR-COL-02)."""
+    assert COLOR_RANGES == {"w": (0.5, 1.0), "ev": (-4.0, 4.0), "knee": (0.5, 0.95)}
+    for name, (lo, hi) in COLOR_RANGES.items():
+        for ok in (lo, hi):
+            kw: dict[str, Any] = {name: ok}
+            ColorParams(**kw)
+        with pytest.raises(ValueError):
+            kw = {name: hi + 0.01}
+            ColorParams(**kw)
+
+
+@pytest.mark.parametrize(("old", "new"), [(0.0, 1.0), (0.5, -1.25), (-4.0, 4.0), (2.0, 2.0)])
+def test_ev_change_rescales_the_gain_exactly(old: float, new: float) -> None:
+    """FR-COL-02, decision 0013 item 3: EV multiplies after the clamp, so a new EV needs no
+    frames read, also when the base gain is clamped."""
+    rng = np.random.default_rng(3)
+    for frame in (rng.random((8, 8, 3)).astype(np.float32), np.zeros((4, 4, 3), np.float32)):
+        g = compute_gain([frame], 0.9, old)
+        assert rescale_gain(g, old, new) == pytest.approx(
+            compute_gain([frame], 0.9, new), rel=1e-12
+        )
 
 
 def test_transform_hash_changes_with_params() -> None:

@@ -11,6 +11,7 @@ import itertools
 import queue
 import threading
 from collections.abc import Iterable
+from typing import Any
 
 import cv2
 import numpy as np
@@ -61,19 +62,32 @@ class FrameLoader(QObject):
             w.start()
 
     def set_model_frames(self, mf: ModelFrames | None) -> None:
+        """Model images are cached under their model-frames folder, so a frame from an older
+        model input (before a Color tab change) is never shown; those are dropped here."""
         self.model = mf
+        keep = str(mf.folder) if mf is not None else None
+        self.cache.drop(lambda k: isinstance(k, tuple) and k[0] == MODEL and k[1] != keep)
+
+    def _key(self, kind: str, frame: int, model: ModelFrames | None = None) -> tuple[Any, ...]:
+        if kind == PLATE:
+            return (kind, frame)
+        m = model or self.model
+        return (kind, str(m.folder) if m is not None else None, frame)
 
     def get(self, kind: str, frame: int) -> np.ndarray | None:
         """The cached image now, or None and `ready` (or `failed`) once it is loaded, ahead
         of every prefetch."""
-        img = self.cache.get((kind, frame))
+        img = self.cache.get(self._key(kind, frame))
         if img is None:
             self._ask(kind, frame, NOW)
         return img
 
+    def cached(self, kind: str, frame: int) -> bool:
+        return self._key(kind, frame) in self.cache
+
     def prefetch(self, kind: str, frames: Iterable[int]) -> None:
         for f in frames:
-            if self.plate.first <= f <= self.plate.last and (kind, f) not in self.cache:
+            if self.plate.first <= f <= self.plate.last and not self.cached(kind, f):
                 self._ask(kind, f, AHEAD)
 
     def _ask(self, kind: str, frame: int, priority: int) -> None:
@@ -93,9 +107,15 @@ class FrameLoader(QObject):
                 if self._queued.get((kind, frame)) != priority:
                     continue
             try:
-                if (kind, frame) not in self.cache:
-                    img = self._plate_proxy(frame) if kind == PLATE else self._model_frame(frame)
-                    self.cache.put((kind, frame), img)
+                model = self.model  # the folder this frame is read from and cached under
+                key = self._key(kind, frame, model)
+                if key not in self.cache:
+                    img = (
+                        self._plate_proxy(frame)
+                        if kind == PLATE
+                        else self._model_frame(model, frame)
+                    )
+                    self.cache.put(key, img)
                 self.ready.emit(kind, frame)
             except Exception as e:  # reported, never raised in a worker
                 self.failed.emit(kind, frame, str(e))
@@ -117,10 +137,10 @@ class FrameLoader(QObject):
             img = cv2.resize(img, size, interpolation=cv2.INTER_AREA)
         return img
 
-    def _model_frame(self, frame: int) -> np.ndarray:
-        if self.model is None:
+    def _model_frame(self, model: ModelFrames | None, frame: int) -> np.ndarray:
+        if model is None:
             raise RuntimeError("no model frames yet (the session is not open)")
-        return model_frames.read(self.model.path(frame))
+        return model_frames.read(model.path(frame))
 
     def shutdown(self) -> None:
         self._stop = True

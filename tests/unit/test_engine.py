@@ -18,7 +18,7 @@ from sam3roto.core.project import Project
 from sam3roto.core.prompts import PromptLog
 from sam3roto.engine.chunking import plan_windows
 from sam3roto.engine.fake import FakeSamAdapter
-from sam3roto.engine.server import Engine
+from sam3roto.engine.server import Engine, dispatch
 from sam3roto.rpc import protocol as P
 from sam3roto.rpc.protocol import RpcError
 from sam3roto.store.masks import MaskStore
@@ -859,3 +859,20 @@ def test_job_requests_refuse_unknown_and_live_jobs(shot_dir: Path, project: Path
         assert e.value.name == "E_PARAMS", method
     assert dispatch(eng, "job.undo", P.JobRef(job=job))["objs"] == {"obj_0001": [1010]}
     assert dispatch(eng, "job.discard", P.JobDiscard(jobs=[job])) == {"discarded": [job]}
+
+
+def test_mark_stale_flags_the_masks_of_the_open_session(shot_dir: Path, project: Path) -> None:
+    """FR-COL-02, decision 0013 item 1: the Color tab asks the engine (the only writer of
+    masks.sqlite) to flag every mask before it saves the new settings."""
+    eng, _ = _engine(shot_dir)
+    with pytest.raises(RpcError, match="E_SESSION"):
+        eng.session_mark_stale()
+    eng.session_open(P.SessionOpen(project=str(project)))
+    _click(eng, FIRST)
+    assert eng.session_mark_stale() == {"marked": 1}
+    assert eng.store is not None
+    rec = eng.store.get("obj_0001", FIRST)
+    assert rec is not None and rec.stale
+    assert dispatch(eng, "session.mark_stale", P.Empty()) == {"marked": 0}
+    assert P.PARAMS["session.mark_stale"] is P.Empty
+    assert "session.mark_stale" not in P.IMMEDIATE  # inference worker: E_BUSY during a job

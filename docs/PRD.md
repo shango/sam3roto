@@ -257,7 +257,7 @@ Then `uint8 = round(clamp(V, 0, 1) * 255)`.
 | Exposure target w | 0.9 | 0.5 to 1.0 | `project.json` color block |
 | Exposure offset ev | 0 | -4 to +4 | same |
 | Rolloff knee k | 0.8 | 0.5 to 0.95 | same |
-| Long-edge cap | 2048 px | 1024 to plate size | same |
+| Long-edge cap | 2048 px | 1024 to plate size | same; set when the project is created, fixed after (decision 0013 item 5) |
 | JPEG quality | 95 | fixed | code constant |
 
 `transform_hash` is the SHA-1 of the plate path, frame range, RGB source, and the parameters above. Any change creates a new cache folder and marks existing masks "stale" (they stay visible, flagged in the timeline, until re-propagated).
@@ -319,6 +319,7 @@ class SamAdapter(Protocol):
 | `job.discard` | job ids, or all undone jobs | discarded job ids; their hidden versions deleted |
 | `object.remove` | obj | ack |
 | `session.close` | none | ack |
+| `session.mark_stale` | none | masks flagged; every stored mask marked stale before the UI saves new colour settings (decision 0013) |
 | `engine.capabilities` | none | GPU, compute capability, kernels and precisions available (PERFORMANCE 10) |
 | `engine.configure` | settings dict | applied, needs_restart, rejected (PERFORMANCE 10) |
 | `engine.release_gpu` | none | ack; weights and CUDA cache freed for the GPU arbiter |
@@ -560,7 +561,7 @@ One main window, dark theme, laid out like a compositing app so Nuke and Silhoue
 | Top toolbar | Mode switcher (Roto / 3D Object), tool buttons (Select, Add point, Remove point, Box), concept text field + Go, Propagate menu, Splines button, Export menu |
 | Left dock | Object list: color swatch, name, visibility eye, lock, stale/needs-key badges, drag to reorder layers |
 | Center | Viewer: plate or model view, mask overlay, spline overlay, prompt markers |
-| Right dock (tabs) | Object (name, holdouts, key frame, spline settings), Color (w, ev, knee, recompute), Shot info, Stability report, Performance (PERFORMANCE 11) |
+| Right dock (tabs) | Object (name, holdouts, key frame, spline settings), Color (w, ev, knee, Recompute exposure, Apply; a change asks first when masks exist, marks them stale and is not an undo step, decision 0013), Shot info, Stability report, Performance (PERFORMANCE 11) |
 | Bottom | Timeline: ruler, in/out handles, one coverage strip per visible object, playhead, transport |
 | Status bar | Engine state, model version, GPU, performance HUD (fps, VRAM used and peak, CPU, ETA, cache; FR-PRF-07), job progress with cancel |
 
@@ -596,7 +597,7 @@ One main window, dark theme, laid out like a compositing app so Nuke and Silhoue
 
 **Undo model (decision 0012).** A `QUndoStack` per open project, in memory only (closing the project clears it), limit 100 steps, holds commands for prompts, layer operations, settings, and propagation jobs (a cancelled job too: the frames it finished are one step). Undoing a prompt appends a `remove` line to the prompt log and hides the mask version it wrote, so the version before it shows again (`job.undo`); redoing it appends the same prompt again as a new line and shows the version again (`job.redo`). Undoing a propagation hides the mask versions that job wrote; redo is instant. Hidden versions are deleted once they can no longer be redone (`job.discard`). Undo and redo wait while a job runs (cancel it first). Undo never deletes files on disk outside `masks.sqlite` versions.
 
-**Dialogs.** New project (plate pattern, range preview, RGB source), Weights setup (path to internal share or Hugging Face token, progress, hash check), Export (type, range, objects, coverage source, naming template, destination), Preferences (machine paths: cache root, compile cache; everything performance-related lives in the Performance tab, PERFORMANCE 11).
+**Dialogs.** New project (plate pattern, range preview, RGB source), Weights setup (a file on the internal share, progress, hash check; no Hugging Face download, the app stays offline: owner, 2026-10-20), Export (type, range, objects, coverage source, naming template, destination), Preferences (machine paths: cache root, compile cache; everything performance-related lives in the Performance tab, PERFORMANCE 11).
 
 ## 12. Non-functional requirements
 
@@ -665,7 +666,7 @@ The app ships as an Inno Setup 6 installer that lays down a fully pre-built Pyth
 - 3D Object mode (optional component, v1.1): the separate 3D runtime `{app}\runtime3d\` (PRD_3D 12). Its weights ship in `SAM3Roto-Weights-sam3d.exe`.
 - Post-install: launches the preflight check if the user ticks "Run SAM 3 Roto".
 
-**Model weights.** Not inside the app installer. A second, internal-only Inno package `SAM3Roto-Weights-sam3.1.exe` installs the mirrored checkpoint into `%LOCALAPPDATA%\SAM3Roto\models` (or a shared read-only path) with the SAM License, and is only distributed internally. The app's weights dialog also accepts a file path or a Hugging Face token as alternatives. The app verifies SHA-256 on every launch (cached by file size and mtime).
+**Model weights.** Not inside the app installer. A second, internal-only Inno package `SAM3Roto-Weights-sam3.1.exe` installs the mirrored checkpoint into `%LOCALAPPDATA%\SAM3Roto\models` with the SAM License, and is only distributed internally. The app's Weights setup dialog also installs it from a file (the internal share), copying it into the same folder. No shared read-only path and no Hugging Face download in v1 (owner, 2026-10-20). The app verifies SHA-256 on every launch (cached by file size and mtime).
 
 **Uninstall and upgrade.** Uninstall removes `{app}` and host-integration blocks. It leaves models, logs, and projects unless "Remove models and logs" is ticked. Upgrades install over the old version via the fixed `AppId`; projects open in newer versions through migrations, never the reverse.
 

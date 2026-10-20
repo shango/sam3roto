@@ -10,9 +10,11 @@ from PySide6.QtCore import QPointF, QRectF, QThread
 from PySide6.QtWidgets import QApplication
 
 from sam3roto.core.project import Project
+from sam3roto.io import model_frames
 from sam3roto.io.display import DisplayTransform
 from sam3roto.io.exr import read_rgb
 from sam3roto.io.frame_cache import FrameCache
+from sam3roto.io.sequence import scan
 from sam3roto.ui.frames import MODEL, PLATE, FrameLoader
 from sam3roto.ui.main_window import MainWindow
 from sam3roto.ui.viewer import Viewer
@@ -82,6 +84,28 @@ def test_loader_reports_model_frames_before_the_session(ui_project: Path, wait_u
     loader.shutdown()
 
 
+def test_new_model_frames_replace_the_cached_ones(
+    ui_project: Path, tmp_path: Path, wait_until: Any
+) -> None:
+    """FR-COL-02: after a Color tab change the model view shows the new frames, never a
+    frame cached from the old model input."""
+    plate = Project.load(ui_project).plate
+    seq = scan(plate.pattern)
+    a = model_frames.build(seq, plate.rgb_source, 1.0, 0.8, 2048, tmp_path / "a")
+    b = model_frames.build(seq, plate.rgb_source, 4.0, 0.8, 2048, tmp_path / "b")
+    loader = FrameLoader(plate, FrameCache(1 << 30), threads=1)
+    loader.set_model_frames(a)
+    loader.get(PLATE, 1001)
+    wait_until(lambda: loader.get(MODEL, 1001) is not None)
+    old = loader.get(MODEL, 1001)
+    loader.set_model_frames(b)
+    assert len(loader.cache) == 1  # the plate proxy stays, the old model frame is dropped
+    wait_until(lambda: loader.get(MODEL, 1001) is not None)
+    new = loader.get(MODEL, 1001)
+    assert old is not None and new is not None and new.mean() > old.mean()
+    loader.shutdown()
+
+
 def test_viewer_puts_images_on_plate_pixels(qapp: QApplication) -> None:
     """Pixel (i, j) of the plate covers [i - 0.5, i + 0.5]: a half-size proxy maps plate
     pixels 2 and 3 to its pixel 1."""
@@ -127,7 +151,7 @@ def test_main_window_steps_frames_and_shows_the_model_view(
     assert win.view_kind() == MODEL
     loader = win.loader
     assert loader is not None
-    wait_until(lambda: (MODEL, 1008) in loader.cache)
+    wait_until(lambda: loader.cached(MODEL, 1008))
     wait_until(lambda: win.viewer.image.pixmap().cacheKey() != 0)
     win.close()
 

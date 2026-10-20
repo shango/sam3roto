@@ -158,11 +158,23 @@ def test_cleanup_keeps_last_three(store: MaskStore) -> None:
 
 
 def test_stale_flag(store: MaskStore) -> None:
+    """FR-COL-02, decision 0013: every version is flagged (an undone job's too, so a redo
+    brings back stale masks); the count is of current masks that were fresh."""
     j = store.start_job("prompt")
     store.put_frame(1, {"a": _mask()}, "prompt", j)
-    store.mark_stale()
+    store.put_frame(1, {"a": _mask(x0=6), "b": _mask()}, "prompt", j)
+    undone = store.start_job("prompt")
+    store.put_frame(2, {"a": _mask()}, "prompt", undone)
+    store.finish_job(undone, "undone")
+    assert store.mark_stale() == 2  # a and b on frame 1
     rec = store.get("a", 1)
     assert rec is not None and rec.stale
+    store.finish_job(undone, "ok")  # redone
+    rec = store.get("a", 2)
+    assert rec is not None and rec.stale
+    assert store.mark_stale() == 0
+    store.put_frame(3, {"a": _mask()}, "propagate", store.start_job("propagate"))
+    assert store.frame_states()["a"][3] == (150, False)  # made after the change: fresh
 
 
 def test_second_connection_reads_while_open(tmp_path: Path) -> None:

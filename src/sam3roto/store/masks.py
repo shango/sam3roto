@@ -223,9 +223,13 @@ class MaskStore:
                 versions[obj] = cur + 1
         return versions
 
-    def mark_stale(self) -> None:
-        """Flag all masks stale after a model-input transform change (FR-COL-02)."""
-        self.db.execute("UPDATE masks SET stale = 1")
+    def mark_stale(self) -> int:
+        """Flag every mask version stale after a model-input change (FR-COL-02, decision
+        0013), undone ones too (a redo brings them back stale). Returns how many current
+        masks were fresh."""
+        fresh = sum(not s for f in self.frame_states().values() for _, s in f.values())
+        self.db.execute("UPDATE masks SET stale = 1 WHERE stale = 0")
+        return fresh
 
     def cleanup(self, keep: int = 3) -> int:
         """Keep only the last `keep` versions per (obj, frame)."""

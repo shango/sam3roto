@@ -2,7 +2,7 @@
 
 import threading
 from collections import OrderedDict
-from collections.abc import Hashable
+from collections.abc import Callable, Hashable
 
 import numpy as np
 
@@ -47,6 +47,12 @@ class FrameCache:
     def __len__(self) -> int:
         with self._lock:
             return len(self._items)
+
+    def drop(self, which: Callable[[Hashable], bool]) -> None:
+        """Remove every entry whose key `which` selects."""
+        with self._lock:
+            for key in [k for k in self._items if which(k)]:
+                self.used -= self._items.pop(key).nbytes
 
     def clear(self) -> None:
         with self._lock:
