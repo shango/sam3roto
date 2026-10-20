@@ -1,15 +1,21 @@
 """M2.3 masks in the viewer and the object list (PRD 11; FR-LAY-01, FR-LAY-05)."""
 
 import json
+import threading
+import time
+import tomllib
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
 from sam3roto.core.project import Project
 from sam3roto.store.masks import MaskStore
+from sam3roto.ui import overlays as O
 from sam3roto.ui.main_window import MainWindow
 from sam3roto.ui.objects import LOCKED, NAME, VISIBLE, ObjectList
 from sam3roto.ui.overlays import FILL_ALPHA, MaskOverlays, build_overlay
@@ -120,4 +126,105 @@ def test_click_shows_the_mask_and_hiding_saves_the_project(
     assert saved["objects"][0]["visible"] is False
     win.act_fill.trigger()  # fill off, outline on: independent toggles
     assert not win.viewer.show_fill and win.viewer.show_outline
+    win.close()
+
+
+def test_overlay_image_is_the_fill() -> None:
+    """The indexed image the viewer shows has the fill's colours, alpha included."""
+    back, front = _square(20, 40, 2, 2, 10), _square(20, 40, 8, 4, 6)
+    ov = build_overlay(
+        1001, {"a": back, "b": front}, [("a", "#ff0000"), ("b", "#0000ff")], (80, 40)
+    )
+    assert ov.image is not None and ov.fill is not None
+    rgba = ov.image.convertToFormat(QImage.Format.Format_RGBA8888)
+    got = np.frombuffer(rgba.constBits(), np.uint8).reshape(20, rgba.bytesPerLine())
+    assert np.array_equal(got[:, : 40 * 4].reshape(20, 40, 4), ov.fill)
+
+
+def _store_with_masks(path: Path, frames: range) -> None:
+    writer = MaskStore(path)
+    job = writer.start_job("prompt")
+    for f in frames:
+        writer.put_frame(f, {"a": _square(20, 40, f % 30, 2, 8)}, "prompt", job)
+    writer.close()
+
+
+def test_prefetch_puts_the_frame_on_screen_first_and_skips_passed_frames(
+    qapp: QApplication, tmp_path: Path, wait_until: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NFR-02 with masks (owner, 2026-10-20: "the overlay doesn't keep up"): overlays are
+    built ahead of the playhead, the frame on screen before any prefetch, and a queued
+    prefetch the playhead has left is not built."""
+    path = tmp_path / "masks.sqlite"
+    _store_with_masks(path, range(1, 11))
+    gate, building = threading.Event(), threading.Event()
+    real = O.build_overlay
+
+    def slow_first(frame: int, *args: Any) -> O.Overlay:
+        if frame == 1:
+            building.set()
+            gate.wait(10)
+        return real(frame, *args)
+
+    monkeypatch.setattr(O, "THREADS", 1)
+    monkeypatch.setattr(O, "build_overlay", slow_first)
+    ov = MaskOverlays(path, (40, 20))
+    styles = [("a", "#00ff00")]
+    ready: list[int] = []
+    ov.ready.connect(ready.append)
+    ov.prefetch([1, 2, 3], styles)  # the worker blocks on frame 1; 2 and 3 wait
+    assert building.wait(10)
+    ov.prefetch([1, 7], styles)  # the playhead moved on: 2 and 3 are no longer wanted
+    assert ov.get(5, styles) is None  # on screen: ahead of 7
+    gate.set()
+    wait_until(lambda: len(ready) == 3)
+    assert ready == [1, 5, 7]
+    assert not ov.cached(2, styles) and not ov.cached(3, styles)
+    ov.shutdown()
+
+
+@pytest.mark.slow
+def test_overlays_keep_up_with_playback_at_2k(
+    qapp: QApplication, tmp_path: Path, wait_until: Any
+) -> None:
+    """NFR-02: 24 fps at 2K with masks showing. Four objects at the 2048x1152 model size
+    (blobs about the size of a person and three headrests), built ahead of the playhead."""
+    gate = tomllib.loads((Path(__file__).parents[1] / "thresholds.toml").read_text())["speed"]
+    path = tmp_path / "masks.sqlite"
+    h, w = 1152, 2048
+    yy, xx = np.mgrid[:h, :w]
+    writer = MaskStore(path)
+    job = writer.start_job("prompt")
+    frames = range(1, 49)
+    for f in frames:
+        wob = 40 * np.sin(np.arctan2(yy - 600, xx - 1000) * 7 + f / 5)
+        person = np.hypot((xx - 1000) / 1.4, yy - 650) < 420 + wob
+        rests = {f"r{i}": np.hypot(xx - (300 + 450 * i), yy - 300) < 130 + f % 7 for i in range(3)}
+        writer.put_frame(f, {"p": person, **rests}, "prompt", job)
+    writer.close()
+    styles = [("p", "#E69F00"), ("r0", "#56B4E9"), ("r1", "#009E73"), ("r2", "#F0E442")]
+    ov = MaskOverlays(path, (3840, 2160))
+    done: set[int] = set()
+    ov.ready.connect(done.add)
+    t0 = time.perf_counter()
+    ov.prefetch(list(frames), styles)
+    wait_until(lambda: len(done) == len(frames), timeout=120)
+    fps = len(frames) / (time.perf_counter() - t0)
+    ov.shutdown()
+    assert fps >= gate["overlay_fps_2k"], f"{fps:.1f} frames/s"
+
+
+def test_playback_prefetches_the_frames_it_plays_next(
+    fake_engine_args: list[str], ui_project: Path, wait_until: Any
+) -> None:
+    """While playing, frames and overlays load ahead in play order, looping inside in/out."""
+    win = MainWindow(fake_engine_args)
+    win.open_project(ui_project)
+    wait_until(lambda: win.session is not None)
+    win.timeline.set_range(1002, 1005)
+    win.go_to(1004)
+    assert win._ahead() == [1005, 1006, 1007, 1008]  # stepping: the next frames of the plate
+    win.toggle_play()
+    assert win._ahead() == [1005, 1002, 1003]
+    win.toggle_play()
     win.close()

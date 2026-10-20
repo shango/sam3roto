@@ -24,6 +24,11 @@ iou_min = 0.90                 # PRD 9 gate
 # min(8, cores) threads in the solve. Measured 3.15 to 3.26 frames/s on the 8 vCPU EPYC 7543P
 # box (session 13); about 20% margin. Machine-dependent: measured on the dev box.
 uhd_person_fps = 2.5
+# NFR-02 with masks showing (owner, 2026-10-20: the overlay did not keep up with playback):
+# mask overlays built ahead of the playhead, four objects at the 2048x1152 model size on
+# `ui.overlays.THREADS` workers (`test_overlays_keep_up_with_playback_at_2k`). Measured about
+# 60 frames/s on ELOT0191 b3mix's real masks on the 8 vCPU box (session 16); NFR-02 asks 24.
+overlay_fps_2k = 30.0
 
 [real]
 # Real SAM 3.1 masks, rigid unoccluded objects, key frame 1121, decision 0008 items 4 and 9:

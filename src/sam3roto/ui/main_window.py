@@ -88,6 +88,7 @@ TOOLS = ("select", "add_point", "remove_point", "box")
 TOOL_KEYS = {"select": "Q", "add_point": "A", "remove_point": "R", "box": "B"}
 TABS = ("Object", "Color", "Shot info", "Stability report", "Performance")
 PREFETCH = 8  # frames loaded ahead of the playhead
+PLAY_AHEAD = 24  # while playing: a second of frames and mask overlays
 AUTOSAVE_MS = 60_000  # PRD 12: every 60 s while dirty, besides after every command
 CLICKS = ("pos_click", "neg_click")
 DIRECTIONS = {"fwd": "Track forward", "bwd": "Track backward", "both": "Track both ways"}
@@ -575,6 +576,18 @@ class MainWindow(QMainWindow):
         self.mask_states = {}
         self._refresh_strips()
 
+    def _ahead(self) -> list[int]:
+        """The frames the playhead reaches next: inside in/out (looping) while playing,
+        else the next `PREFETCH` frames of the plate."""
+        assert self.project is not None
+        if self.playing.isActive():
+            lo, hi = self.in_out()
+            n = hi - lo + 1
+            steps = min(PLAY_AHEAD, n - 1)
+            return [lo + (self.frame - lo + i) % n for i in range(1, steps + 1)]
+        last = self.project.plate.last
+        return list(range(self.frame + 1, min(self.frame + PREFETCH, last) + 1))
+
     def view_kind(self) -> str:
         return MODEL if self.act_model_view.isChecked() else PLATE
 
@@ -627,7 +640,10 @@ class MainWindow(QMainWindow):
         img = self.loader.get(kind, self.frame)
         if img is not None:
             self.viewer.show_image(img, self._image_area(kind))
-        self.loader.prefetch(kind, range(self.frame + 1, self.frame + 1 + PREFETCH))
+        ahead = self._ahead()
+        self.loader.prefetch(kind, ahead)
+        if self.overlays is not None:
+            self.overlays.prefetch(ahead, self.styles())
         self._show_overlay()
         self._show_prompts()
         self._update_guide()
@@ -646,7 +662,7 @@ class MainWindow(QMainWindow):
             return
         ov = self.overlays.get(self.frame, self.styles())
         if ov is not None:
-            self.viewer.set_overlay(ov.fill, ov.outlines)
+            self.viewer.set_overlay(ov.image, ov.outlines)
             self._overlay_frame = self.frame
         elif self._overlay_frame != self.frame:  # never another frame's masks
             self.viewer.set_overlay(None, [])

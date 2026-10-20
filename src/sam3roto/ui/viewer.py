@@ -190,14 +190,21 @@ class Viewer(QGraphicsView):
         self.image.setTransform(QTransform.fromScale(area.width() / w, area.height() / h))
         self.image.setPos(area.topLeft())
 
-    def set_overlay(self, fill: np.ndarray | None, outlines: list[tuple[str, list[np.ndarray]]]):
-        """Mask fill (RGBA at mask size, stretched over the plate) and outlines (polygons in
-        plate px, one cosmetic pixel wide), replacing the previous ones."""
+    def set_overlay(
+        self, fill: QImage | np.ndarray | None, outlines: list[tuple[str, list[np.ndarray]]]
+    ):
+        """Mask fill (an indexed QImage or RGBA array at mask size, stretched over the
+        plate) and outlines (polygons in plate px, one cosmetic pixel wide), replacing the
+        previous ones."""
         if fill is None:
             self.fill.setPixmap(QPixmap())
         else:
-            h, w = fill.shape[:2]
-            self.fill.setPixmap(to_pixmap(fill))
+            if isinstance(fill, QImage):
+                h, w = fill.height(), fill.width()
+                self.fill.setPixmap(QPixmap.fromImage(fill))
+            else:
+                h, w = fill.shape[:2]
+                self.fill.setPixmap(to_pixmap(fill))
             sx, sy = self.plate.width() / w, self.plate.height() / h
             self.fill.setTransform(QTransform.fromScale(sx, sy))
             self.fill.setPos(self.plate.topLeft())
