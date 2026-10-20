@@ -108,12 +108,15 @@ UHD_AREA = 3840 * 2160
 
 
 def solve_case(
-    case: Case, radius: float | None = None, settings: SplineJobSettings | None = None
+    case: Case,
+    radius: float | None = None,
+    settings: SplineJobSettings | None = None,
+    workers: int = 1,
 ) -> tuple[float, list[SolvedShape]]:
     """NFR-05 for the whole spline job (`solve_object`: smoothing, region tracks, fit, track,
     smoothing, key reduction, metrics) on one shot treated as a crop of a UHD plate, flow
-    precomputed for every neighbouring pair (shared per shot, PRD 8). Returns frames/s and
-    the solved shapes."""
+    precomputed for every neighbouring pair (shared per shot, PRD 8), on `workers` threads.
+    Returns frames/s and the solved shapes."""
     spec = ShotSpec(
         shape=case.shape,
         motion=case.motion,
@@ -133,7 +136,13 @@ def solve_case(
     flow = {(a, b): dense_flow(gray[a], gray[b]) for a, b in pairs if 0 <= b < case.frames}
     t0 = time.perf_counter()
     shapes = solve_object(
-        "bench", masks, lambda a, b: flow[a, b], case.key, settings=settings, frame_area=UHD_AREA
+        "bench",
+        masks,
+        lambda a, b: flow[a, b],
+        case.key,
+        settings=settings,
+        frame_area=UHD_AREA,
+        workers=workers,
     )
     return (case.frames - 1) / (time.perf_counter() - t0), shapes
 

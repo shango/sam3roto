@@ -14,9 +14,12 @@ edge and every change are exactly the same.
 """
 
 from collections.abc import Callable, Sequence
+from concurrent.futures import Executor
 
 import cv2
 import numpy as np
+
+from sam3roto.splines.parallel import pmap
 
 Flows = Callable[[int, int], np.ndarray]
 REPLICATE = cv2.BORDER_REPLICATE
@@ -34,26 +37,31 @@ def _sample(src: np.ndarray, px: np.ndarray, py: np.ndarray) -> np.ndarray:
     return cv2.remap(src, px, py, cv2.INTER_LINEAR, borderMode=REPLICATE)
 
 
-def temporal_smooth(masks: Sequence[np.ndarray], flows: Flows, radius: int) -> list[np.ndarray]:
+def temporal_smooth(
+    masks: Sequence[np.ndarray], flows: Flows, radius: int, pool: Executor | None = None
+) -> list[np.ndarray]:
     """Soft masks (T of (H, W) float32), each the tent-weighted mean of the masks within
     `radius` frames warped into it. `flows(a, b)` is the (H, W, 2) flow from frame a to its
-    neighbour b in mask pixels. The window is cut at the ends of the range."""
+    neighbour b in mask pixels. The window is cut at the ends of the range. Frames are
+    smoothed on the pool if any (`flows` is then called from its threads)."""
     if radius <= 0 or len(masks) < 2:
         return [np.asarray(m, np.float32) for m in masks]
     n = len(masks)
     ms = [np.asarray(m, np.float32) for m in masks]
-    inside = [(m >= 0.5).astype(np.uint8) for m in ms]
+    inside = pmap(pool, lambda m: (m >= 0.5).astype(np.uint8), ms)
     wt = tent_weights(radius)
-    reach: dict[tuple[int, int], tuple[float, float]] = {}  # largest |flow| per axis per pair
+
+    def axis_max(pair: tuple[int, int]) -> tuple[float, float]:
+        f = flows(*pair)
+        return float(np.abs(f[..., 0]).max()), float(np.abs(f[..., 1]).max())
+
+    pairs = [(a, a + s) for a in range(n) for s in (1, -1) if 0 <= a + s < n]
+    reach = dict(zip(pairs, pmap(pool, axis_max, pairs), strict=True))  # largest |flow| per axis
 
     def max_flow(a: int, b: int) -> tuple[float, float]:
-        if (a, b) not in reach:
-            f = flows(a, b)
-            reach[a, b] = float(np.abs(f[..., 0]).max()), float(np.abs(f[..., 1]).max())
         return reach[a, b]
 
-    out = []
-    for t in range(n):
+    def one(t: int) -> np.ndarray:
         # How far a pixel can move along the chained flow, per axis, in either direction.
         rx = ry = 0.0
         for step in (1, -1):
@@ -98,5 +106,6 @@ def temporal_smooth(masks: Sequence[np.ndarray], flows: Flows, radius: int) -> l
                     acc += wt[d] * _sample(ms[b], px, py)
                     total += float(wt[d])
             res[ys, xs] = (acc / total).astype(np.float32).ravel()[:k]
-        out.append(res)
-    return out
+        return res
+
+    return pmap(pool, one, range(n))

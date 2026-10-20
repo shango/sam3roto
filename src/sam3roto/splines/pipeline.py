@@ -5,14 +5,16 @@ flow callback. Output is one solved shape per contour track.
 """
 
 from collections.abc import Callable, Sequence
+from concurrent.futures import Executor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
 
-from sam3roto.splines.contours import Mode, track_regions
+from sam3roto.splines.contours import Mode, RegionTrack, track_regions
 from sam3roto.splines.fit import FitSettings, contour_from_mask, fit_shape
 from sam3roto.splines.metrics import fit_iou, key_density, tangential_slide
+from sam3roto.splines.parallel import pmap
 from sam3roto.splines.rekey import track_with_rekeys
 from sam3roto.splines.smooth import reduce_keys, smooth
 from sam3roto.splines.temporal import temporal_smooth
@@ -64,23 +66,54 @@ def solve_object(
     progress: Callable[[int, int], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
     frame_area: int | None = None,
+    workers: int = 1,
 ) -> list[SolvedShape]:
     """`frame_area` is the plate's pixel count when `masks` are crops of it, so regions
-    smaller than 0.02% of the frame (PRD 9 stage 1) are dropped as on the full plate."""
+    smaller than 0.02% of the frame (PRD 9 stage 1) are dropped as on the full plate.
+
+    `workers` > 1 runs the per-frame work on that many threads (`splines.parallel`; `flows`
+    is then called from them). The result does not depend on it. Shapes solved side by side
+    in worker processes (PRF-S04) leave it at 1; one shape alone can use the idle cores.
+    """
+    if workers > 1:
+        with ThreadPoolExecutor(workers, thread_name_prefix="spline") as pool:
+            return _solve(
+                obj, masks, flows, key, rekeys, settings, progress, cancelled, frame_area, pool
+            )
+    return _solve(obj, masks, flows, key, rekeys, settings, progress, cancelled, frame_area, None)
+
+
+def _solve(
+    obj: str,
+    masks: Sequence[np.ndarray],
+    flows: Flows,
+    key: int,
+    rekeys: Sequence[int],
+    settings: SplineJobSettings | None,
+    progress: Callable[[int, int], None] | None,
+    cancelled: Callable[[], bool] | None,
+    frame_area: int | None,
+    pool: Executor | None,
+) -> list[SolvedShape]:
     st = settings or SplineJobSettings()
     fit = FitSettings(max_points=st.max_points, fit_tol=st.fit_tol)
     min_area = max(16, int(0.0002 * (frame_area or masks[0].size)))
     raw = masks  # fit IoU is measured against the masks as given, never the smoothed ones
     if st.temporal_radius > 0:
-        masks = temporal_smooth(masks, flows, st.temporal_radius)
-    tracks = track_regions(masks, flows, min_area)
+        masks = temporal_smooth(masks, flows, st.temporal_radius, pool)
+    tracks = track_regions(masks, flows, min_area, pool)
     tracks.sort(key=lambda t: (t.mode != "add", t.first))
     out: list[SolvedShape] = []
     for k, tr in enumerate(tracks):
         if cancelled and cancelled():
             raise InterruptedError
         lo, hi = tr.first, tr.last
-        sub = [_region_soft(masks[t], tr.masks[t], tr.mode) for t in range(lo, hi + 1)]
+
+        def own(src: Sequence[np.ndarray], tr: RegionTrack = tr) -> list[np.ndarray]:
+            frames = range(tr.first, tr.last + 1)
+            return pmap(pool, lambda f: _region_soft(src[f], tr.masks[f], tr.mode), frames)
+
+        sub = own(masks)
         # The object's key frame if this shape exists there; otherwise the shape's largest
         # frame, so shapes born as slivers (entering frame, emerging from an occluder) are
         # fitted where their outline is complete and tracked outward from there.
@@ -94,12 +127,12 @@ def solve_object(
         def sub_flows(a: int, b: int, lo: int = lo) -> np.ndarray:
             return flows(a + lo, b + lo)
 
-        res = track_with_rekeys(key_shape, k_idx, rk, sub, sub_flows, fit, st.track)
+        res = track_with_rekeys(key_shape, k_idx, rk, sub, sub_flows, fit, st.track, pool)
         shapes = smooth(res.shapes, skip={0, k_idx, *rk}) if st.smoothing else res.shapes
         kept = reduce_keys(shapes, st.key_tol, keep=rk)
         if raw is not masks:
-            sub = [_region_soft(raw[t], tr.masks[t], tr.mode) for t in range(lo, hi + 1)]
-        ious = np.array([fit_iou(s, m) for s, m in zip(shapes, sub, strict=True)])
+            sub = own(raw)
+        ious = np.array(pmap(pool, lambda sm: fit_iou(*sm), list(zip(shapes, sub, strict=True))))
         slide = tangential_slide(shapes[:, :, :2], res.predictions)
         out.append(
             SolvedShape(

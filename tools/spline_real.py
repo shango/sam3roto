@@ -466,6 +466,7 @@ def main() -> None:
     ap.add_argument("--overlay", default="", help="comma-separated plate frames to draw")
     ap.add_argument("--save", action="store_true", help="write splines/<obj>.json in the project")
     ap.add_argument("--flow-cache", type=Path, default=Path("plates/b4/_flow"))
+    ap.add_argument("--workers", type=int, default=1, help="threads in the solve (same result)")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
@@ -504,6 +505,7 @@ def main() -> None:
         st,
         progress=lambda d, n: print(f"  shape {d}/{n}", flush=True),
         frame_area=shot.pw * shot.ph,
+        workers=a.workers,
     )
     t_solve = time.perf_counter()
     an = klt_anchors(shot, key)

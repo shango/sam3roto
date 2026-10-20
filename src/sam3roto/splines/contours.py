@@ -10,11 +10,14 @@ layer with mode "subtract".
 """
 
 from collections.abc import Callable, Sequence
+from concurrent.futures import Executor
 from dataclasses import dataclass, field
 from typing import Literal
 
 import cv2
 import numpy as np
+
+from sam3roto.splines.parallel import pmap
 
 MATCH_IOU = 0.5
 Mode = Literal["add", "subtract"]
@@ -82,12 +85,13 @@ def track_regions(
     masks: Sequence[np.ndarray],
     flows: Callable[[int, int], np.ndarray],
     min_area: int = 1,
+    pool: Executor | None = None,
 ) -> list[RegionTrack]:
-    """Region tracks over frame indices 0..T-1."""
+    """Region tracks over frame indices 0..T-1 (each frame's regions on the pool if any)."""
     done: list[RegionTrack] = []
     live: list[RegionTrack] = []
-    for t, soft in enumerate(masks):
-        cur = regions(soft, min_area)
+    found = pmap(pool, lambda soft: regions(soft, min_area), masks)
+    for t, cur in enumerate(found):
         if live:
             flow = flows(t - 1, t)
             warped = [_warp(tr.masks[t - 1], flow) for tr in live]
