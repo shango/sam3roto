@@ -54,6 +54,7 @@ from PySide6.QtWidgets import (
 )
 
 from sam3roto.core.lock import ProjectLock, ProjectLocked
+from sam3roto.core.paths import app_data_dir
 from sam3roto.core.project import PROJECT_EXT, ObjectInfo, Project
 from sam3roto.core.prompts import PromptKind, PromptLog
 from sam3roto.io.frame_cache import FrameCache
@@ -64,10 +65,10 @@ from sam3roto.io.plate_cache import PROXY_DIVISOR, proxy_folder
 from sam3roto.perf.schema import keys_for
 from sam3roto.perf.store import effective, load_machine
 from sam3roto.rpc.protocol import RpcError
-from sam3roto.ui import recent, view_state
+from sam3roto.ui import load_time, recent, view_state
 from sam3roto.ui.bridge import Done, EngineBridge
 from sam3roto.ui.color_tab import ColorEdit, ColorTab
-from sam3roto.ui.frames import MODEL, PLATE, FrameLoader
+from sam3roto.ui.frames import FULL, MODEL, PLATE, FrameLoader
 from sam3roto.ui.guide import GuideBar, GuideState, next_step
 from sam3roto.ui.new_project import NewProjectDialog
 from sam3roto.ui.objects import ObjectList
@@ -95,6 +96,7 @@ TOOL_KEYS = {"select": "Q", "add_point": "A", "remove_point": "R", "box": "B"}
 TABS = ("Object", "Color", "Shot info", "Stability report", "Performance")
 PREFETCH = 8  # frames loaded ahead of the playhead
 PLAY_AHEAD = 24  # while playing: a second of frames and mask overlays
+FULL_AFTER_MS = 150  # the playhead or zoom at rest this long: full resolution (decision 0015)
 AUTOSAVE_MS = 60_000  # PRD 12: every 60 s while dirty, besides after every command
 CLICKS = ("pos_click", "neg_click")
 DIRECTIONS = {"fwd": "Track forward", "bwd": "Track backward", "both": "Track both ways"}
@@ -120,8 +122,9 @@ def masks(n: int) -> str:
     return f"{n} mask" if n == 1 else f"{n} masks"
 
 
-def engine_settings(project: Project) -> dict[str, Any]:
-    """The project's effective engine and GPU settings (PERFORMANCE 2, 10)."""
+def engine_settings(project: Project | None) -> dict[str, Any]:
+    """The project's effective engine and GPU settings (PERFORMANCE 2, 10); with no project,
+    the machine's (output-affecting ones at their preset)."""
     eff = effective("roto", project, load_machine())
     keys = keys_for("roto", "engine", "gpu")
     return {k: v for k, v in eff.items() if k in keys}
@@ -189,7 +192,11 @@ class MainWindow(QMainWindow):
         self._model = ("ready", "")  # SAM 3.1 state and error, from engine.status
         self._frames_built = (0, 0)  # model frames built, of (build_frames progress)
         self._proxy = "half"  # PRF-G14 of the open project's viewer
+        self._engine_settings: dict[str, Any] = {}  # what the running engine was given
         self._prompting = 0  # prompts waiting for their mask
+        self._busy: dict[int, tuple[int, float, float]] = {}  # prompt seq: frame, x, y
+        self._load_left: int | None = None  # seconds SAM 3.1 still needs (guide line)
+        self._load_noted = False  # this engine's load time is remembered
         self._problem = ""  # the last failure, shown until the next action
         self._note = ""  # what just finished, shown with the next step
         self._job_dir = ""  # direction of the running propagation
@@ -206,6 +213,10 @@ class MainWindow(QMainWindow):
         self._strips_later.setSingleShot(True)
         self._strips_later.setInterval(250)
         self._strips_later.timeout.connect(self._refresh_strips)
+        self._full_later = QTimer(self)  # full resolution once the playhead rests
+        self._full_later.setSingleShot(True)
+        self._full_later.setInterval(FULL_AFTER_MS)
+        self._full_later.timeout.connect(self._show_full)
         self._load_poll = QTimer(self)  # engine.status while SAM 3.1 loads
         self._load_poll.setInterval(1000)
         self._load_poll.timeout.connect(self._poll_engine)
@@ -218,6 +229,7 @@ class MainWindow(QMainWindow):
         self._build_status()
         self.viewer = Viewer(opengl=QGuiApplication.platformName() != "offscreen")
         self.viewer.hovered.connect(self._show_hover)
+        self.viewer.zoomed.connect(self._full_later.start)
         self.viewer.clicked.connect(self._on_click)
         self.viewer.boxed.connect(self._on_box)
         self.tools.triggered.connect(self._tool_picked)
@@ -583,18 +595,60 @@ class MainWindow(QMainWindow):
         self.objects.set_objects(self.project)
         self._start_viewer()
         self.autosave.start()
-        if self.bridge is None:
-            args = [*self.engine_args, "--settings", json.dumps(engine_settings(self.project))]
-            (folder / "logs").mkdir(exist_ok=True)
-            self.bridge = EngineBridge(args, folder / "logs" / "engine.log", self)
-            self.bridge.started.connect(lambda: self._set_engine_state("ready"))
-            self.bridge.lost.connect(self._engine_lost)
-            self.bridge.notified.connect(self._on_notify)
-            self._set_engine_state("starting")
-            self.bridge.start()
         self._phase = "opening"
-        self.bridge.call("session.open", self._session_params(), self._session_opened)
+        if self.bridge is None:
+            self.start_engine(self.project)
+            self._open_session()
+        else:
+            self._configure_then_open()
         self._update_guide()
+
+    def start_engine(self, project: Project | None = None) -> None:
+        """Spawn the engine. The app does it at launch (decision 0015 item 4), so SAM 3.1
+        loads while the artist picks or creates a project; its settings are then the
+        machine's, and a project opened later configures what it changes."""
+        if self.bridge is not None:
+            return
+        settings = engine_settings(project)
+        args = [*self.engine_args, "--settings", json.dumps(settings)]
+        logs = (self.folder if project is not None and self.folder else app_data_dir()) / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        self._engine_settings = settings
+        self.bridge = EngineBridge(args, logs / "engine.log", self)
+        self.bridge.started.connect(lambda: self._set_engine_state("ready"))
+        self.bridge.lost.connect(self._engine_lost)
+        self.bridge.notified.connect(self._on_notify)
+        self._set_engine_state("starting")
+        self.bridge.start()
+        if project is None:
+            self._poll_engine()  # the status bar says while SAM 3.1 loads
+
+    def _open_session(self) -> None:
+        assert self.bridge is not None
+        self.bridge.call("session.open", self._session_params(), self._session_opened)
+
+    def _configure_then_open(self) -> None:
+        """The running engine takes the project's settings (`engine.configure`, PERFORMANCE
+        10) before the session opens; one that needs a restart (a project's object limit)
+        is replaced by an engine started with them."""
+        assert self.bridge is not None
+        want = engine_settings(self.project)
+        diff = {k: v for k, v in want.items() if self._engine_settings.get(k) != v}
+        if not diff:
+            self._open_session()
+            return
+
+        def configured(result: Any, err: BaseException | None) -> None:
+            if err is None and isinstance(result, dict) and result.get("needs_restart"):
+                if self.bridge is not None:
+                    self.bridge.shutdown()
+                self.bridge = None
+                self.start_engine(self.project)
+            elif err is None and isinstance(result, dict):
+                self._engine_settings |= {k: diff[k] for k in result.get("applied", [])}
+            self._open_session()
+
+        self.bridge.call("engine.configure", {"settings": diff}, configured)
 
     def _session_params(self) -> dict[str, Any]:
         """session.open: the plate cache pass makes the frame on screen first, then in to
@@ -766,6 +820,7 @@ class MainWindow(QMainWindow):
             return
         if self.playing.isActive():
             self.playing.stop()
+            self._full_later.start()
         else:
             self.playing.start()
 
@@ -786,6 +841,7 @@ class MainWindow(QMainWindow):
         img = self.loader.get(kind, self.frame)
         if img is not None:
             self.viewer.show_image(img, self._image_area(kind))
+        self._full_later.start()
         ahead = self._ahead()
         self.loader.prefetch(kind, ahead)
         if self.overlays is not None:
@@ -857,6 +913,15 @@ class MainWindow(QMainWindow):
                 label = 1 if p.kind == "pos_click" else 0
                 markers.append(Marker(colors[p.obj], p.data["x"], p.data["y"], label))
         self.viewer.set_prompts(markers)
+        self._show_busy()
+
+    def _show_busy(self) -> None:
+        """A ring at each click on this frame still waiting for its mask (decision 0015
+        item 5); prompt coordinates measure from the plate corner, the scene from pixel
+        centres."""
+        self.viewer.set_busy(
+            [(x - 0.5, y - 0.5) for f, x, y in self._busy.values() if f == self.frame]
+        )
 
     def _overlay_toggled(self) -> None:
         self.viewer.set_overlay_visible(self.act_fill.isChecked(), self.act_outline.isChecked())
@@ -899,8 +964,25 @@ class MainWindow(QMainWindow):
         return self.viewer.plate
 
     def _frame_loaded(self, kind: str, frame: int) -> None:
-        if frame == self.frame and kind == self.view_kind():
+        if frame != self.frame:
+            return
+        if kind == FULL:
+            self._show_full()
+        elif kind == self.view_kind():
             self._show_frame()
+
+    def _wants_full(self) -> bool:
+        """Decision 0015 item 2: paused, on the plate, and zoomed in past what the proxy
+        holds, the frame is shown at full resolution, so edges are checked on the plate."""
+        if self.loader is None or self.view_kind() != PLATE or self.playing.isActive():
+            return False
+        return self.viewer.screen_px_per_plate_px() * self.loader.divisor > 1.0
+
+    def _show_full(self) -> None:
+        if self.loader is not None and self._wants_full():
+            img = self.loader.get(FULL, self.frame)  # or `ready` once it is read
+            if img is not None:
+                self.viewer.show_image(img, self._image_area(PLATE))
 
     def _frame_failed(self, kind: str, frame: int, why: str) -> None:
         if frame == self.frame and kind == self.view_kind():
@@ -956,6 +1038,9 @@ class MainWindow(QMainWindow):
         self._set_engine_state(f"lost ({why})")
         self._phase = "lost"
         self._prompting = 0
+        self._busy.clear()
+        self._show_busy()
+        self._load_noted = False
         if job not in (None, STARTING) and frames:
             self._push(PropagateStep(self, str(job), self._job_text))
         self._update_actions()
@@ -964,9 +1049,10 @@ class MainWindow(QMainWindow):
             and time.monotonic() - self._restarted_at < RESTART_QUIET_S
         )
         if again:
+            log = self.bridge.log_file if self.bridge is not None else None
             self._show_banner(
                 f"The engine stopped again ({why}). Saved masks are kept. "
-                "See logs/engine.log in the project, then restart it."
+                f"See {log or 'engine.log'}, then restart it."
             )
         else:
             self._show_banner(f"The engine stopped ({why}). Saved masks are kept. Restarting...")
@@ -975,21 +1061,27 @@ class MainWindow(QMainWindow):
     def _poll_engine(self) -> None:
         """The status bar says when SAM 3.1 is still loading (20 to 30 s after the engine
         starts; the first prompt waits for it) and on which GPU it runs once it has."""
-        if self.bridge is None or self.session is None:
+        if self.bridge is None:
             self._load_poll.stop()
             return
         self.bridge.call("engine.status", None, self._engine_status)
 
     def _engine_status(self, r: Any, err: BaseException | None) -> None:
-        if err is not None or not isinstance(r, dict) or self.session is None:
+        if err is not None or not isinstance(r, dict):
             self._load_poll.stop()
             return
-        n = self.session["frame_count"]
+        frames = f", {self.session['frame_count']} frames" if self.session else ""
         state = r.get("state", "ready")
         self._model = (state, str(r.get("error", "")))
+        self._load_left = None
+        if state == "loading":  # decision 0015 item 5: from how long the last load took
+            self._load_left = max(0, round(load_time.expected() - float(r.get("loading_s", 0))))
+        elif state == "ready" and r.get("load_s") and not self._load_noted:
+            load_time.remember(float(r["load_s"]))
+            self._load_noted = True
         self._update_guide()
         if state == "loading":
-            self._set_engine_state(f"loading {r.get('model', 'the model')}, {n} frames")
+            self._set_engine_state(f"loading {r.get('model', 'the model')}{frames}")
             if not self._load_poll.isActive():
                 self._load_poll.start()
             return
@@ -999,7 +1091,7 @@ class MainWindow(QMainWindow):
             return
         gpu = r.get("gpu")
         on = f", {r.get('model')} on {gpu}" if gpu and gpu != "none" else ""
-        self._set_engine_state(f"ready, {n} frames{on}")
+        self._set_engine_state(f"ready{frames}{on}")
 
     def _show_banner(self, text: str) -> None:
         self.last_message = text
@@ -1008,7 +1100,11 @@ class MainWindow(QMainWindow):
 
     def restart_engine(self) -> None:
         """Start a new engine and reopen the shot (FR-APP-02)."""
-        if self.bridge is None or self.folder is None:
+        if self.bridge is None:
+            return
+        if self.folder is None:  # no project yet: the engine was loading SAM 3.1
+            self.bridge.restart()
+            self._poll_engine()
             return
         self._restarted_at = time.monotonic()
         self._set_engine_state("restarting")
@@ -1353,9 +1449,17 @@ class MainWindow(QMainWindow):
         self.prompts_changed()
         self._prompting += 1
         self._problem = self._note = ""
+        if prompt.kind == "box":
+            x0, y0, x1, y1 = prompt.data["box"]
+            self._busy[prompt.seq] = (prompt.frame, (x0 + x1) / 2, (y0 + y1) / 2)
+        else:
+            self._busy[prompt.seq] = (prompt.frame, prompt.data["x"], prompt.data["y"])
+        self._show_busy()
 
         def done(result: Any, err: BaseException | None) -> None:
             self._prompting -= 1
+            self._busy.pop(prompt.seq, None)
+            self._show_busy()
             if err is not None:  # no mask was made: the log and the project say so too
                 self.log.remove(prompt.seq)
                 if created is not None and self.project is not None:
@@ -1477,6 +1581,7 @@ class MainWindow(QMainWindow):
             stale=sum(1 for _, s in states.values() if s),
             on_frame=on_frame,
             prompting=self._prompting,
+            load_left=self._load_left,
             job=self._job_dir if running else "",
             job_frames=(self._job_frames, self._job_total) if running else (0, 0),
             problem=self._problem,

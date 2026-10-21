@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 import pytest
 from PySide6.QtCore import QPointF, QRectF, QThread
+from PySide6.QtGui import QTransform
 from PySide6.QtWidgets import QApplication
 
 from sam3roto.core.project import Project
@@ -17,7 +18,8 @@ from sam3roto.io.exr import read_rgb
 from sam3roto.io.frame_cache import FrameCache
 from sam3roto.io.plate_cache import PassJob, proxy_path, run
 from sam3roto.io.sequence import scan
-from sam3roto.ui.frames import MODEL, PLATE, FrameLoader
+from sam3roto.ui import load_time
+from sam3roto.ui.frames import FULL, MODEL, PLATE, FrameLoader
 from sam3roto.ui.main_window import MainWindow
 from sam3roto.ui.viewer import Viewer
 
@@ -197,3 +199,53 @@ def test_loader_reads_the_proxy_the_plate_cache_made(
     assert raw is not None
     np.testing.assert_array_equal(loader.get(PLATE, 1003), cv2.cvtColor(raw, cv2.COLOR_BGR2RGB))
     loader.shutdown()
+
+
+def test_at_rest_and_zoomed_in_the_frame_shows_at_full_resolution(
+    fake_engine_args: list[str], ui_project: Path, wait_until: Any
+) -> None:
+    """Decision 0015 item 2: half-size proxies while playing or zoomed out; with the playhead
+    at rest and the zoom past what the proxy holds, the frame at full resolution."""
+    win = MainWindow(fake_engine_args)
+    win.open_project(ui_project)
+    loader = win.loader
+    assert loader is not None
+
+    def size() -> tuple[int, int]:
+        return win.viewer.image.pixmap().size().toTuple()
+
+    win.viewer.setTransform(QTransform.fromScale(0.25, 0.25))  # zoomed out
+    wait_until(lambda: size() == (80, 50))
+    assert not win._wants_full()
+    win.viewer.one_to_one()  # one plate px per screen px: twice what a half proxy holds
+    wait_until(lambda: size() == (160, 100))
+    win.go_to(1002)
+    wait_until(lambda: loader.cached(FULL, 1002) and size() == (160, 100))
+    win.toggle_play()
+    assert not win._wants_full()  # playback stays on the proxies
+    win.toggle_play()
+    wait_until(lambda: loader.cached(FULL, win.frame) and size() == (160, 100))
+    win.close()
+
+
+def test_busy_rings_march_and_go(qapp: QApplication) -> None:
+    """Decision 0015 item 5: a ring at each click waiting for its mask, the same size on
+    screen at any zoom, its dashes moving."""
+    v = Viewer(opengl=False)
+    v.set_plate(200, 100)
+    v.set_busy([(10.0, 20.0), (50.0, 60.0)])
+    assert len(v.busy) == 4 and v._spin.isActive()
+    assert v.busy[0].pos().toTuple() == (10.0, 20.0)
+    before = v.busy[1].pen().dashOffset()
+    v._march()
+    assert v.busy[1].pen().dashOffset() != before
+    v.set_busy([])
+    assert v.busy == [] and not v._spin.isActive()
+
+
+def test_load_time_is_remembered(tmp_path: Path) -> None:
+    assert load_time.expected() == load_time.DEFAULT_S  # nothing remembered yet
+    load_time.remember(21.37)
+    assert load_time.expected() == 21.4
+    load_time.load_path().write_text("not json", encoding="utf-8")
+    assert load_time.expected() == load_time.DEFAULT_S

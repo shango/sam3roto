@@ -21,12 +21,15 @@ sys.path.insert(0, str(ROOT / "hosts" / "silhouette"))
 
 @pytest.fixture(autouse=True)
 def _view_state_in_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The window saves the current frame and in/out per project on close, and the recent
-    projects list on open: keep them out of the real %LOCALAPPDATA% during tests."""
-    from sam3roto.ui import recent, view_state
+    """The window saves the current frame and in/out per project on close, the recent
+    projects list on open, and the engine log before a project is open: keep them out of the
+    real %LOCALAPPDATA% during tests."""
+    from sam3roto.ui import load_time, main_window, recent, view_state
 
     monkeypatch.setattr(view_state, "state_path", lambda: tmp_path / "view_state.json")
     monkeypatch.setattr(recent, "recent_path", lambda: tmp_path / "recent_projects.json")
+    monkeypatch.setattr(main_window, "app_data_dir", lambda: tmp_path / "app")
+    monkeypatch.setattr(load_time, "load_path", lambda: tmp_path / "model_load.json")
 
 
 @pytest.fixture(scope="session")

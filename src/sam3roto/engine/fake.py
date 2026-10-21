@@ -42,7 +42,8 @@ class FakeSamAdapter:
     ) -> None:
         # Test hooks for the UI (FR-APP-07): the model takes `load_s` seconds to load,
         # or never loads (`load_error`), as the real adapter reports in engine.status.
-        self.loaded_at = time.monotonic() + load_s
+        self.created_at = time.monotonic()
+        self.loaded_at = self.created_at + load_s
         self.load_error = load_error
         self.gt_plate = np.load(gt)["masks"] if gt else None  # (T, H, W) bool, plate res
         self.delay = delay
@@ -69,10 +70,13 @@ class FakeSamAdapter:
     def info(self) -> dict[str, object]:
         out: dict[str, object] = {"model": "fake", "gpu": "none", "vram_used": 0}
         out["vram_total"] = 0
+        now = time.monotonic()
         if self.load_error:
             out |= {"state": "error", "error": self.load_error}
-        elif time.monotonic() < self.loaded_at:
-            out["state"] = "loading"
+        elif now < self.loaded_at:  # how long so far, as the real adapter reports it
+            out |= {"state": "loading", "loading_s": now - self.created_at}
+        else:
+            out["load_s"] = self.loaded_at - self.created_at
         return out
 
     def _ready(self) -> None:

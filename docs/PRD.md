@@ -107,14 +107,15 @@ Only the engine touches the GPU; everything below `masks.sqlite` is CPU work in 
 | --- | --- | --- |
 | UI (`sam3roto.ui`) | Qt main | Widgets, viewer paint, user input. Never blocks more than 100 ms |
 | UI | RPC client (QThread) | Sends requests, receives notifications, emits Qt signals |
-| UI | Frame loader pool (QThreadPool, 4) | Reads EXRs, applies display transform, fills the viewer cache |
+| UI | Frame loader pool (QThreadPool, 4) | Reads viewer proxies from the disk cache (or EXRs through the display transform), fills the viewer's RAM cache |
 | UI | Job runner (QThreadPool, 1) | CPU jobs: cleanup, spline solve, exports. Cancellable |
 | Engine (`sam3roto.engine`) | Main | RPC server loop, request dispatch |
 | Engine | Inference worker | Owns the SAM 3.1 predictor; one request at a time; checks a cancel flag between frames |
+| Plate cache pass (child of the engine, `sam3roto.io.plate_cache`) | Thread pool | Reads each EXR once and writes the model frame and the viewer proxy, the frame on screen first; below-normal priority, so the UI and the model load keep their CPU (decision 0015) |
 | UI | GPU arbiter | Starts GPU workers on demand and enforces GPU residency (PERFORMANCE PRF-G02): under Exclusive, one worker holds weights at a time |
 | 3D worker (`sam3roto.engine3d`) | Main + inference worker | 3D Object mode only (PRD_3D 4, 7). Separate bundled runtime; same RPC transport |
 
-The engine starts as a child process when a project opens and is restarted automatically if it dies. Spline solving and exports run in the UI process job runner (CPU, no torch); only segmentation needs the GPU.
+The engine starts as a child process when the app starts, so SAM 3.1 loads while the artist picks or creates a project; a project opened later sends its settings with `engine.configure` (one needing a restart-scope value gets a new engine). It is restarted automatically if it dies (decision 0015). Spline solving and exports run in the UI process job runner (CPU, no torch); only segmentation needs the GPU.
 
 **Modules**
 
@@ -263,7 +264,7 @@ Then `uint8 = round(clamp(V, 0, 1) * 255)`.
 
 `transform_hash` is the SHA-1 of the plate path, frame range, RGB source, and the parameters above. Any change creates a new cache folder and marks existing masks "stale" (they stay visible, flagged in the timeline, until re-propagated).
 
-**Display path (separate).** The viewer converts plate RGB to display with PyOpenColorIO using a built-in config's sRGB display view. It never touches model frames.
+**Display path (separate).** The viewer converts plate RGB to display with PyOpenColorIO using a built-in config's sRGB display view. It never touches model frames. The view is the same curve on each channel, so the app applies it as a table over every half-float value, which gives exactly OCIO's result about four times faster (decision 0015).
 
 ## 7. Segmentation engine spec
 
@@ -309,7 +310,7 @@ class SamAdapter(Protocol):
 | Method | Params | Result |
 | --- | --- | --- |
 | `engine.status` | none | model version, GPU name, VRAM used/total, busy flag |
-| `session.open` | project path, transform hash | frame count, model frame size |
+| `session.open` | project path; frame on screen, in, out and viewer proxy size (decision 0015) | frame count, model frame size, transform hash; returns once every model frame exists, while the proxies keep coming |
 | `prompt.points` | frame, obj, points, labels | mask preview for that frame |
 | `prompt.box` | frame, obj, box | mask preview |
 | `prompt.concept` | frame, text, score threshold | new obj ids with previews |
@@ -328,6 +329,7 @@ class SamAdapter(Protocol):
 | Notification | Payload |
 | --- | --- |
 | `progress` | job id, frame, done, total, fps |
+| `cached` | frame: its viewer proxy is on disk (decision 0015) |
 | `mask_ready` | frame, objs, mask version |
 | `objects_added` | new obj ids, names, source prompt |
 | `job_done` | job id, status (`ok`, `cancelled`, `failed`), error |
@@ -356,7 +358,7 @@ shot_name.s3r/
   cache/
     model_frames/<transform_hash>/%05d.jpg
     flow/<transform_hash>/%05d.npz      optional flow cache
-    viewer/                             display proxies
+    viewer/<display_hash>/%05d.jpg      display proxies, made with the model frames (decision 0015)
   exports/              default export root
   logs/
 ```
@@ -563,12 +565,13 @@ One main window, dark theme, laid out like a compositing app so Nuke and Silhoue
 | Left dock | Object list: color swatch, name, visibility eye, lock, stale/needs-key badges, drag to reorder layers |
 | Center | Next-step guide (FR-APP-07; View > Guide hides it) above the viewer: plate or model view, mask overlay, spline overlay, prompt markers; below it the Track backward, Track both ways and Track forward buttons (propagate; owner, 2026-10-20, moved below the viewer 2026-10-21) |
 | Right dock (tabs) | Object (name, holdouts, key frame, spline settings), Color (w, ev, knee, Recompute exposure, Apply; a change asks first when masks exist, marks them stale and is not an undo step, decision 0013), Shot info, Stability report, Performance (PERFORMANCE 11) |
-| Bottom | Timeline: ruler, in/out handles, one coverage strip per visible object, playhead, transport |
+| Bottom | Timeline: ruler with a green line under the cached frames (decision 0015), in/out handles, one coverage strip per visible object, playhead, transport |
 | Status bar | Engine state, model version, GPU, performance HUD (fps, VRAM used and peak, CPU, ETA, cache; FR-PRF-07), job progress with cancel |
 
 **Viewer behavior**
 
-- Display: OCIO sRGB view of the plate from a RAM proxy cache (default 4 GB, LRU).
+- Display: OCIO sRGB view of the plate from proxies on disk (`cache/viewer/`, half size by default, PRF-G14, made by the plate cache pass) through a RAM cache (default 4 GB, LRU). Paused and zoomed in past what the proxy holds, the frame at full resolution replaces it (decision 0015).
+- A click waiting for its mask shows a moving ring; while SAM 3.1 loads, the guide line says the click is queued and about how long the load still takes (from the last load on this machine; decision 0015).
 - Overlays: per-object fill at 35% opacity plus 1 px outline; toggle fill, outline, splines, prompts independently.
 - Spline overlay: control points with IDs on hover; points flagged by the drift guard draw in the warning color.
 - Zoom and pan: mouse wheel, middle drag, F to fit, 1:1 with `Home`. Coordinates shown in plate pixels.

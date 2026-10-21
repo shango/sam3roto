@@ -41,6 +41,8 @@ def main(argv: list[str] | None = None) -> int:
         win.preflight_on_launch()
     if a.project:
         win.open_project(a.project)
+    else:
+        win.start_engine()  # decision 0015 item 4: SAM 3.1 loads while a project is picked
     return app.exec()
 
 

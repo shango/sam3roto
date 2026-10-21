@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QApplication
 from sam3roto.core import preflight as pf
 from sam3roto.core import weights as W
 from sam3roto.core.project import Project
+from sam3roto.ui import load_time
 from sam3roto.ui.guide import DONE, INFO, PROBLEM, WORKING, GuideState, next_step
 from sam3roto.ui.main_window import MainWindow
 from sam3roto.ui.new_project import NewProjectDialog
@@ -57,7 +58,9 @@ SELECTED = {**OPEN, "objects": 1, "selected": "object_1"}
         ({**OPEN, "tool": "add_point"}, INFO, "Click the object", ()),
         ({**OPEN, "tool": "box"}, INFO, "Drag a box", ()),
         ({**OPEN, "prompting": 1}, WORKING, "Making the mask", ()),
-        ({**OPEN, "prompting": 1, "model": "loading"}, WORKING, "Waiting for SAM 3.1", ()),
+        ({**OPEN, "prompting": 1, "model": "loading"}, WORKING, "click is queued", ()),
+        ({**OPEN, "prompting": 1, "model": "loading", "load_left": 12}, WORKING, "12 s left", ()),
+        ({**OPEN, "model": "loading", "load_left": 1}, INFO, "(nearly done)", ("add_point",)),
         ({**OPEN, "problem": "The click did not make a mask: x"}, PROBLEM, "did not make", ()),
         ({**OPEN, "objects": 2}, INFO, "Select an object", ("add_point",)),
         ({**SELECTED, "masked": 1, "on_frame": "mask"}, DONE, "press P", ("propagate",)),
@@ -215,17 +218,24 @@ def test_a_model_that_did_not_load_is_shown_until_fixed(
 def test_a_click_while_the_model_loads_waits_and_says_so(
     qapp: QApplication, fake_engine_args: list[str], ui_project: Path, wait_until: Any
 ) -> None:
-    """NFR-03 aside: the first click can come while SAM 3.1 loads; the guide says it waits."""
+    """NFR-03 aside: the first click can come while SAM 3.1 loads; the guide says it waits
+    and about how long (decision 0015 item 5: from the last load's time, remembered), and a
+    ring marks the click until its mask arrives."""
+    load_time.remember(5.0)
     args = [*fake_engine_args, "--fake-load-s", "4"]
     win = _window(args, ui_project, wait_until)
-    wait_until(lambda: "still loading" in _guide(win)[1])
+    wait_until(lambda: "still loading (about" in _guide(win)[1])
     win.pick_tool("add_point")
     win.go_to(FIRST)
     _click(win, *_center(FIRST))
-    wait_until(lambda: "Waiting for SAM 3.1 to load" in _guide(win)[1])
+    assert len(win.viewer.busy) == 2  # the ring and its dark outline, at once
+    wait_until(lambda: "Your click is queued" in _guide(win)[1])
+    assert "s left" in _guide(win)[1] or "nearly done" in _guide(win)[1]
     assert _guide(win)[0] == WORKING and not win.guide.busy.isHidden()
     wait_until(lambda: win.undo.count() == 1 and win._pending == 0, timeout=30)
+    assert win.viewer.busy == []
     wait_until(lambda: "has a mask on this frame" in _guide(win)[1])
+    wait_until(lambda: 3.5 < load_time.expected() < 6.0)  # this load: about 4 s
     win.close()
 
 

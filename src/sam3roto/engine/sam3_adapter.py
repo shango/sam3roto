@@ -231,6 +231,8 @@ class Sam31Adapter:
         self.tap: _LogitsTap | None = None
         self.gpu = ""
         self._error: BaseException | None = None
+        self._load_t0 = time.monotonic()
+        self._load_s: float | None = None  # from the engine's start to ready, warm-up included
         self._loader = threading.Thread(target=self._load, name="sam31-load", daemon=True)
         self._loader.start()
         self.sid: str | None = None
@@ -279,6 +281,7 @@ class Sam31Adapter:
             log.info("SAM 3.1 loaded in %.1f s on %s", time.perf_counter() - t0, self.gpu)
             if self.s.warm_up:
                 self._warm_up()
+            self._load_s = time.monotonic() - self._load_t0
         except ImportError as e:  # a broken install, not a broken GPU: say which
             self._error = RpcError(
                 "E_NO_GPU", f"PyTorch or SAM 3 is missing from the engine runtime ({e})"
@@ -374,8 +377,8 @@ class Sam31Adapter:
 
     def info(self) -> dict[str, object]:
         out: dict[str, object] = {"model": MODEL_NAME, "gpu": self.gpu}
-        if self._loader.is_alive():
-            out["state"] = "loading"
+        if self._loader.is_alive():  # the app estimates the time left (decision 0015)
+            out |= {"state": "loading", "loading_s": time.monotonic() - self._load_t0}
         elif self._error is not None:
             out["state"] = "error"
             out["error"] = str(self._error)
@@ -384,6 +387,8 @@ class Sam31Adapter:
 
             free, total = torch.cuda.mem_get_info()
             out |= {"state": "ready", "vram_used": total - free, "vram_total": total}
+            if self._load_s is not None:
+                out["load_s"] = self._load_s
         return out
 
     # Session ----------------------------------------------------------------

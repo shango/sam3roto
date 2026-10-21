@@ -12,7 +12,7 @@ do: the centre of pixel (i, j) is (i + 0.5, j + 0.5).
 from dataclasses import dataclass
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -26,6 +26,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import (
+    QGraphicsEllipseItem,
     QGraphicsItem,
     QGraphicsPathItem,
     QGraphicsPixmapItem,
@@ -37,6 +38,8 @@ from PySide6.QtWidgets import (
 
 ZOOM_PER_NOTCH = 1.25  # one mouse-wheel notch (120 units)
 MARKER_RADIUS = 6.0  # screen px, at any zoom
+BUSY_RADIUS = 13.0  # screen px: the ring around a click waiting for its mask
+BUSY_TICK_MS = 40  # the ring's dashes march at 25 steps a second
 MIN_BOX = 2.0  # plate px: a smaller drag is not a box
 
 
@@ -89,6 +92,7 @@ class Viewer(QGraphicsView):
     hovered = Signal(float, float)  # plate px under the mouse
     clicked = Signal(float, float, int)  # Add or Remove point: x, y from the corner, label
     boxed = Signal(float, float, float, float)  # Box tool: x0, y0, x1, y1 from the corner
+    zoomed = Signal()  # fit, 1:1 or the wheel changed the zoom
 
     def __init__(self, opengl: bool = True, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -125,6 +129,11 @@ class Viewer(QGraphicsView):
         self.rubber.setZValue(4)
         self.rubber.setVisible(False)
         self.scene().addItem(self.rubber)
+        self.busy: list[QGraphicsEllipseItem] = []  # rings around clicks waiting for a mask
+        self._dash = 0.0
+        self._spin = QTimer(self)
+        self._spin.setInterval(BUSY_TICK_MS)
+        self._spin.timeout.connect(self._march)
 
     def set_tool(self, tool: str) -> None:
         """select, add_point, remove_point or box (PRD 11 toolbar)."""
@@ -162,6 +171,39 @@ class Viewer(QGraphicsView):
             item.setVisible(self.show_prompts)
             self.scene().addItem(item)
             self.markers.append(item)
+
+    def set_busy(self, points: list[tuple[float, float]]) -> None:
+        """A marching ring around each click (scene px) whose mask is still being made
+        (decision 0015 item 5), the same size on screen at any zoom."""
+        for item in self.busy:
+            self.scene().removeItem(item)
+        self.busy = []
+        r = BUSY_RADIUS
+        for x, y in points:
+            for color, width, style in (
+                (QColor(0, 0, 0, 170), 4.0, Qt.PenStyle.SolidLine),
+                (QColor("#ffffff"), 2.0, Qt.PenStyle.DashLine),
+            ):
+                item = QGraphicsEllipseItem(-r, -r, 2 * r, 2 * r)
+                item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+                pen = QPen(color, width, style)
+                pen.setCosmetic(True)
+                item.setPen(pen)
+                item.setPos(x, y)
+                item.setZValue(5)
+                self.scene().addItem(item)
+                self.busy.append(item)
+        if self.busy:
+            self._spin.start()
+        else:
+            self._spin.stop()
+
+    def _march(self) -> None:
+        self._dash = (self._dash + 0.5) % 6.0  # a dash and its gap: 6 pen widths
+        for item in self.busy[1::2]:
+            pen = item.pen()
+            pen.setDashOffset(self._dash)
+            item.setPen(pen)
 
     def set_prompts_visible(self, visible: bool) -> None:
         self.show_prompts = visible
@@ -232,11 +274,13 @@ class Viewer(QGraphicsView):
     def fit(self) -> None:
         """F: the whole plate in view."""
         self.fitInView(self.plate, Qt.AspectRatioMode.KeepAspectRatio)
+        self.zoomed.emit()
 
     def one_to_one(self) -> None:
         """Home: one plate pixel per screen pixel."""
         self.setTransform(QTransform())
         self.centerOn(self.plate.center())
+        self.zoomed.emit()
 
     def zoom_factor(self) -> float:
         return self.transform().m11()
@@ -244,6 +288,11 @@ class Viewer(QGraphicsView):
     def wheelEvent(self, event: QWheelEvent) -> None:
         f = ZOOM_PER_NOTCH ** (event.angleDelta().y() / 120.0)
         self.scale(f, f)
+        self.zoomed.emit()
+
+    def screen_px_per_plate_px(self) -> float:
+        """Physical screen pixels per plate pixel at the current zoom."""
+        return self.zoom_factor() * self.devicePixelRatioF()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.MiddleButton:

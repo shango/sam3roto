@@ -9,7 +9,9 @@ import pytest
 from PySide6.QtCore import QThread
 from PySide6.QtWidgets import QApplication, QDockWidget
 
+from sam3roto.core.project import Project
 from sam3roto.rpc.protocol import RpcError
+from sam3roto.ui import main_window
 from sam3roto.ui.bridge import EngineBridge
 from sam3roto.ui.main_window import TABS, TOOLS, MainWindow
 
@@ -168,3 +170,46 @@ def test_opening_a_project_caches_the_plate_for_the_viewer(
     again.open_project(ui_project)
     wait_until(lambda: len(again.timeline.cached) == FRAMES)
     again.close()
+
+
+def test_engine_starts_before_a_project_and_takes_its_settings(
+    fake_engine_args: list[str], ui_project: Path, wait_until: Any
+) -> None:
+    """Decision 0015 item 4: the engine (and SAM 3.1's load) starts at launch with the
+    machine's settings; a project then configures what it changes (here chunk length)."""
+    proj = Project.load(ui_project)
+    proj.performance["roto"].overrides["chunk_len"] = 120
+    proj.save(ui_project)
+    win = MainWindow(fake_engine_args)
+    win.start_engine()
+    bridge = win.bridge
+    assert bridge is not None and bridge.log_file is not None
+    assert bridge.log_file.parent.parent == main_window.app_data_dir()  # no project yet
+    wait_until(lambda: bridge.running)
+    wait_until(lambda: win.engine_state.text().startswith("Engine: ready"))
+    assert win._engine_settings["chunk_len"] == 200
+    win.open_project(ui_project)
+    wait_until(lambda: win.session is not None)
+    assert win.bridge is bridge  # the same engine, configured
+    assert win._engine_settings["chunk_len"] == 120
+    win.close()
+
+
+def test_a_project_needing_a_restart_setting_gets_a_new_engine(
+    fake_engine_args: list[str], ui_project: Path, wait_until: Any
+) -> None:
+    """A project's object limit (PRF-R04, `restart` scope) differs from the machine's: the
+    launch engine is replaced by one started with the project's settings."""
+    proj = Project.load(ui_project)
+    proj.performance["roto"].preset = "quality"  # max_objects 32 instead of 16
+    proj.save(ui_project)
+    win = MainWindow(fake_engine_args)
+    win.start_engine()
+    first = win.bridge
+    assert first is not None
+    wait_until(lambda: first.running)
+    win.open_project(ui_project)
+    wait_until(lambda: win.session is not None)
+    assert win.bridge is not first and win._engine_settings["max_objects"] == 32
+    assert not first.running
+    win.close()

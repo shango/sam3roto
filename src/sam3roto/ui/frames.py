@@ -29,7 +29,7 @@ from sam3roto.io.model_frames import ModelFrames
 from sam3roto.io.plate_cache import PROXY_DIVISOR, proxy_path, shrink
 from sam3roto.io.sequence import Sequence, scan
 
-PLATE, MODEL = "plate", "model"
+PLATE, MODEL, FULL = "plate", "model", "full"  # FULL: the plate frame at full resolution
 NOW, AHEAD = 0, 1  # request priorities: on screen, prefetch
 
 
@@ -116,11 +116,12 @@ class FrameLoader(QObject):
                 model = self.model  # the folder this frame is read from and cached under
                 key = self._key(kind, frame, model)
                 if key not in self.cache:
-                    img = (
-                        self._plate_proxy(frame)
-                        if kind == PLATE
-                        else self._model_frame(model, frame)
-                    )
+                    if kind == PLATE:
+                        img = self._plate_proxy(frame)
+                    elif kind == FULL:
+                        img = self._full(frame)
+                    else:
+                        img = self._model_frame(model, frame)
                     self.cache.put(key, img)
                 self.ready.emit(kind, frame)
             except Exception as e:  # reported, never raised in a worker
@@ -130,10 +131,7 @@ class FrameLoader(QObject):
                     self._queued.pop((kind, frame), None)
 
     def _plate_proxy(self, frame: int) -> np.ndarray:
-        with self._lock:
-            if self._seq is None:
-                self._seq = scan(self.plate.pattern, allow_gaps=self.plate.hold_missing)
-            seq = self._seq
+        seq = self._sequence()
         if self.proxies is not None:
             path = proxy_path(self.proxies, self.plate.first, frame)
             if path.exists():  # written atomically: complete when it exists
@@ -142,6 +140,19 @@ class FrameLoader(QObject):
                     return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
         half = read_rgb(seq.resolve(frame, self.plate.hold_missing), self.plate.rgb_source, "half")
         return shrink(self.display.half(half), self.divisor)
+
+    def _full(self, frame: int) -> np.ndarray:
+        """The plate frame at full resolution, for checking edges zoomed in."""
+        half = read_rgb(
+            self._sequence().resolve(frame, self.plate.hold_missing), self.plate.rgb_source, "half"
+        )
+        return self.display.half(half)
+
+    def _sequence(self) -> Sequence:
+        with self._lock:
+            if self._seq is None:
+                self._seq = scan(self.plate.pattern, allow_gaps=self.plate.hold_missing)
+            return self._seq
 
     def _model_frame(self, model: ModelFrames | None, frame: int) -> np.ndarray:
         if model is None:

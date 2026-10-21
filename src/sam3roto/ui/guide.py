@@ -50,6 +50,7 @@ class GuideState:
     stale: int = 0  # its stale masks (Color tab change, decision 0013)
     on_frame: str = ""  # its mask on this frame: "", "mask", "empty" or "stale"
     prompting: int = 0  # prompts waiting for their mask
+    load_left: int | None = None  # seconds SAM 3.1 still needs, from the last load's time
     job: str = ""  # direction of the running propagation (fwd, bwd, both)
     job_frames: tuple[int, int] = (0, 0)
     problem: str = ""  # the last failure, until the next action
@@ -65,6 +66,13 @@ class Guide:
 
 def _join(note: str, text: str) -> str:
     return f"{note} {text}" if note else text
+
+
+def _left(s: GuideState) -> str:
+    """How long SAM 3.1 still needs (decision 0015 item 5)."""
+    if s.load_left is None:
+        return LOAD_TIME
+    return f"about {s.load_left} s left" if s.load_left > 1 else "nearly done"
 
 
 def next_step(s: GuideState) -> Guide:
@@ -88,7 +96,8 @@ def next_step(s: GuideState) -> Guide:
     if s.prompting:
         if s.model == "loading":
             return Guide(
-                WORKING, f"Waiting for SAM 3.1 to load ({LOAD_TIME}), then making the mask."
+                WORKING,
+                f"Your click is queued: SAM 3.1 is loading ({_left(s)}), then it makes the mask.",
             )
         return Guide(WORKING, "Making the mask...")
     if s.job:
@@ -108,7 +117,7 @@ def next_step(s: GuideState) -> Guide:
         count = f" ({done}/{total})" if total else ""
         text = f"Preparing the shot: building the frames SAM sees{count}. Once per project."
         return Guide(WORKING, text)
-    loading = f" SAM 3.1 is still loading ({LOAD_TIME})." if s.model == "loading" else ""
+    loading = f" SAM 3.1 is still loading ({_left(s)})." if s.model == "loading" else ""
     if not s.objects or (not s.selected and s.tool in ("add_point", "box")):
         if s.tool == "add_point":
             text = f"Click the object you want to cut out. {CLICK_HINT}"
