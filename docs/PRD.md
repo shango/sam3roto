@@ -559,9 +559,9 @@ One main window, dark theme, laid out like a compositing app so Nuke and Silhoue
 
 | Region | Contents |
 | --- | --- |
-| Top toolbar | Mode switcher (Roto / 3D Object), tool buttons (Select, Add point, Remove point, Box), concept text field + Go, Track backward, Track forward and Track both ways buttons (propagate; owner, 2026-10-20), Splines button, Export menu |
+| Top toolbar | Mode switcher (Roto / 3D Object), tool buttons (Select, Add point, Remove point, Box), concept text field + Go, Splines button, Export menu |
 | Left dock | Object list: color swatch, name, visibility eye, lock, stale/needs-key badges, drag to reorder layers |
-| Center | Next-step guide (FR-APP-07; View > Guide hides it) above the viewer: plate or model view, mask overlay, spline overlay, prompt markers |
+| Center | Next-step guide (FR-APP-07; View > Guide hides it) above the viewer: plate or model view, mask overlay, spline overlay, prompt markers; below it the Track backward, Track both ways and Track forward buttons (propagate; owner, 2026-10-20, moved below the viewer 2026-10-21) |
 | Right dock (tabs) | Object (name, holdouts, key frame, spline settings), Color (w, ev, knee, Recompute exposure, Apply; a change asks first when masks exist, marks them stale and is not an undo step, decision 0013), Shot info, Stability report, Performance (PERFORMANCE 11) |
 | Bottom | Timeline: ruler, in/out handles, one coverage strip per visible object, playhead, transport |
 | Status bar | Engine state, model version, GPU, performance HUD (fps, VRAM used and peak, CPU, ETA, cache; FR-PRF-07), job progress with cancel |
@@ -586,7 +586,7 @@ One main window, dark theme, laid out like a compositing app so Nuke and Silhoue
 | Add negative point | Remove-point tool, or Alt + left click | Negative prompt |
 | Box | Box tool, drag | Box prompt; creates an object if none selected |
 | Concept | Type text, Enter | New layers for every instance found on the current frame |
-| Propagate (Track) | `P` forward, `Shift+P` backward, `Ctrl+P` both, or the toolbar's Track buttons | For selected objects (all if none) within in/out |
+| Propagate (Track) | `P` forward, `Shift+P` backward, `Ctrl+P` both, or the Track buttons below the viewer | For selected objects (all if none) within in/out |
 | Cancel job | `Esc` or status-bar cancel | Stops within 2 frames |
 | Set key frame | `K` on the current frame | Topology key for selected object |
 | Mark re-key | `Shift+K` | Adds a re-key frame |
@@ -597,6 +597,8 @@ One main window, dark theme, laid out like a compositing app so Nuke and Silhoue
 | Undo / redo | `Ctrl+Z` / `Ctrl+Shift+Z` | See below |
 
 **Undo model (decision 0012).** A `QUndoStack` per open project, in memory only (closing the project clears it), limit 100 steps, holds commands for prompts, layer operations, settings, and propagation jobs (a cancelled job too: the frames it finished are one step). Undoing a prompt appends a `remove` line to the prompt log and hides the mask version it wrote, so the version before it shows again (`job.undo`); redoing it appends the same prompt again as a new line and shows the version again (`job.redo`). Undoing a propagation hides the mask versions that job wrote; redo is instant. Hidden versions are deleted once they can no longer be redone (`job.discard`). Undo and redo wait while a job runs (cancel it first). Undo never deletes files on disk outside `masks.sqlite` versions.
+
+**Menus.** File: New project, Open project, Open recent (the last 10 projects opened on this machine, kept in `%LOCALAPPDATA%\SAM3Roto\recent_projects.json`; a project that is gone can be taken off the list; owner, 2026-10-21; FR-PRJ-04), Quit. Edit: Undo, Redo, Deselect object. Track: the three directions, Cancel job. View: model view, overlays, guide, fit, frames, in/out. Help: Preflight check, Weights setup.
 
 **Dialogs.** New project (plate pattern, range preview, RGB source), Weights setup (decision 0014: three steps; 1. get the file: the Hugging Face page opens in the browser, an account and Meta's approval are needed; 2. put it in place: Choose file copies it in with progress, cancel and the hash checked, Install from Downloads when it is there, or Open folder to move it in by hand; 3. the file is checked as soon as the dialog is active again, then Next; no download in the app, which stays offline), Export (type, range, objects, coverage source, naming template, destination), Preferences (machine paths: cache root, compile cache; everything performance-related lives in the Performance tab, PERFORMANCE 11).
 

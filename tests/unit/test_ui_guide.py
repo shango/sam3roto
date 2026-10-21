@@ -35,6 +35,7 @@ SELECTED = {**OPEN, "objects": 1, "selected": "object_1"}
     ("state", "tone", "words", "actions"),
     [
         ({}, INFO, "create a project", ("new", "open")),
+        ({"recent": True}, INFO, "or a recent one", ("new", "open", "recent")),  # FR-PRJ-04
         ({"note": "This machine passed the preflight check."}, DONE, "passed", ("new", "open")),
         ({"project": True, "engine": "starting"}, WORKING, "Starting the engine", ()),
         ({"project": True, "engine": "opening", "frames": (3, 8)}, WORKING, "(3/8)", ()),
@@ -165,7 +166,7 @@ def test_guide_follows_a_click_and_a_track(
     tone, text = _guide(win)
     assert tone == DONE and "object_1 has a mask on this frame" in text and "press P" in text
     assert _shown(win) == {"propagate"}
-    assert win.track_buttons["fwd"].isEnabled()  # the toolbar's Track forward button
+    assert win.track_buttons["fwd"].isEnabled()  # Track forward, below the viewer
     win.guide.buttons["propagate"].click()
     wait_until(lambda: win.job is None and win.undo.count() == 2)
     wait_until(lambda: "tracked on 8 frames" in _guide(win)[1])

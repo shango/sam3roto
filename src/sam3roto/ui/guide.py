@@ -22,6 +22,7 @@ TONES = {  # Okabe-Ito colours, as the preflight panel
 ACTIONS = {  # key: button text
     "new": "New project...",
     "open": "Open project...",
+    "recent": "Open recent",
     "preflight": "Preflight check...",
     "weights": "Set up weights...",
     "add_point": "Add point (A)",
@@ -36,6 +37,7 @@ CLICK_HINT = "Alt + click marks what to leave out."
 @dataclass(frozen=True)
 class GuideState:
     project: bool = False
+    recent: bool = False  # File > Open recent has projects (used while none is open)
     engine: str = "none"  # none, starting, opening, ready, lost
     model: str = "ready"  # loading, ready, error (SAM 3.1 itself, from engine.status)
     model_error: str = ""
@@ -68,8 +70,14 @@ def _join(note: str, text: str) -> str:
 def next_step(s: GuideState) -> Guide:
     """What the artist should know and do now, most urgent first."""
     if not s.project:
+        tone = DONE if s.note else INFO
+        if s.recent:
+            text = (
+                "Next: create a project from a plate (Ctrl+N), open one (Ctrl+O), or a recent one."
+            )
+            return Guide(tone, _join(s.note, text), ("new", "open", "recent"))
         text = "Next: create a project from a plate (Ctrl+N), or open one (Ctrl+O)."
-        return Guide(DONE if s.note else INFO, _join(s.note, text), ("new", "open"))
+        return Guide(tone, _join(s.note, text), ("new", "open"))
     if s.engine == "lost":
         return Guide(PROBLEM, "The engine stopped. Saved masks are kept; see the banner above.")
     if s.model == "error":

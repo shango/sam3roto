@@ -17,14 +17,18 @@ from pathlib import Path
 from typing import Any
 
 import shiboken6
-from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
     QCloseEvent,
+    QColor,
     QGuiApplication,
+    QIcon,
     QKeySequence,
+    QPainter,
     QPixmap,
+    QPolygonF,
     QShowEvent,
     QUndoStack,
 )
@@ -33,6 +37,7 @@ from PySide6.QtWidgets import (
     QDockWidget,
     QFileDialog,
     QFormLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -58,7 +63,7 @@ from sam3roto.io.new_project import shot_gain
 from sam3roto.perf.schema import keys_for
 from sam3roto.perf.store import effective, load_machine
 from sam3roto.rpc.protocol import RpcError
-from sam3roto.ui import view_state
+from sam3roto.ui import recent, view_state
 from sam3roto.ui.bridge import Done, EngineBridge
 from sam3roto.ui.color_tab import ColorEdit, ColorTab
 from sam3roto.ui.frames import MODEL, PLATE, FrameLoader
@@ -92,6 +97,19 @@ PLAY_AHEAD = 24  # while playing: a second of frames and mask overlays
 AUTOSAVE_MS = 60_000  # PRD 12: every 60 s while dirty, besides after every command
 CLICKS = ("pos_click", "neg_click")
 DIRECTIONS = {"fwd": "Track forward", "bwd": "Track backward", "both": "Track both ways"}
+TRACK_SPANS = {
+    "fwd": "from this frame to the out point",
+    "bwd": "from this frame to the in point",
+    "both": "from this frame to the in and out points",
+}
+NOT_BUILT = {  # toolbar controls whose work is not in the app yet
+    "concept": "Concept prompts (type a word, Go finds every match on the frame) are not built "
+    "yet. For now, click or box each object.",
+    "concept_go": "Concept prompts are not built yet. For now, click or box each object.",
+    "splines_btn": "Splines are not in the app yet.",
+    "export_btn": "Export is not in the app yet. sam3roto-cli export writes the Cryptomatte and "
+    "alpha EXRs from the masks made here.",
+}
 STARTING = "starting"  # self.job while a propagate request waits for its job id
 BANNER = "#7a4a00"  # engine-stopped banner (FR-APP-02)
 RESTART_QUIET_S = 30.0  # an engine lost again this soon after a restart waits for the artist
@@ -106,6 +124,30 @@ def engine_settings(project: Project) -> dict[str, Any]:
     eff = effective("roto", project, load_machine())
     keys = keys_for("roto", "engine", "gpu")
     return {k: v for k, v in eff.items() if k in keys}
+
+
+def track_icon(direction: str) -> QIcon:
+    """Arrows for the Track actions: left, right, or both ways; grey when disabled, as the
+    theme's disabled text."""
+    p = QPointF
+    shapes = {
+        "bwd": [[p(4, 8), p(11, 2), p(11, 14)]],
+        "fwd": [[p(12, 8), p(5, 2), p(5, 14)]],
+        "both": [[p(0.5, 8), p(7, 3), p(7, 13)], [p(15.5, 8), p(9, 3), p(9, 13)]],
+    }[direction]
+    icon = QIcon()
+    for mode, color in ((QIcon.Mode.Normal, "#d8d8d8"), (QIcon.Mode.Disabled, "#6e6e6e")):
+        pix = QPixmap(16, 16)
+        pix.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pix)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(color))
+        for points in shapes:
+            painter.drawPolygon(QPolygonF(points))
+        painter.end()
+        icon.addPixmap(pix, mode)
+    return icon
 
 
 class MainWindow(QMainWindow):
@@ -185,6 +227,7 @@ class MainWindow(QMainWindow):
         col.setSpacing(0)
         col.addWidget(self.guide)
         col.addWidget(self.viewer, 1)
+        col.addWidget(self._build_track_bar())
         self.setCentralWidget(central)
         self._set_engine_state("not running")
         self._update_actions()
@@ -207,6 +250,11 @@ class MainWindow(QMainWindow):
         self.act_open.setShortcut(QKeySequence.StandardKey.Open)
         self.act_open.triggered.connect(self._ask_open)
         file_menu.addAction(self.act_open)
+        self.recent_menu = file_menu.addMenu("Open &recent")  # FR-PRJ-04
+        self.recent_menu.setObjectName("recent_menu")
+        self.recent_menu.setToolTipsVisible(True)  # the full path of each project
+        self.recent_menu.aboutToShow.connect(self._fill_recent)
+        self._recent = recent.load()  # what the guide offers with no project open
         file_menu.addSeparator()
         quit_ = file_menu.addAction("&Quit")
         quit_.setShortcut(QKeySequence.StandardKey.Quit)
@@ -221,8 +269,8 @@ class MainWindow(QMainWindow):
             d: self._action(track, text, key, lambda _=False, d=d: self.propagate(d))
             for (d, text), key in zip(DIRECTIONS.items(), ("P", "Shift+P", "Ctrl+P"), strict=True)
         }
-        for act in self.act_propagate.values():  # the toolbar buttons show the key too
-            act.setToolTip(f"{act.text()} ({act.shortcut().toString()})")
+        for d, act in self.act_propagate.items():  # the Track buttons show the key too
+            act.setToolTip(f"{act.text()} ({act.shortcut().toString()}): {TRACK_SPANS[d]}")
         track.addSeparator()
         self.act_cancel = self._action(track, "&Cancel job", "Esc", self.cancel_job)
         view = self.menuBar().addMenu("&View")
@@ -286,6 +334,8 @@ class MainWindow(QMainWindow):
             tb.addAction(act)
         self.tools.actions()[0].setChecked(True)
         tb.addSeparator()
+        # Not built yet (concept prompts M3, splines and export in the app M4 and M5): shown
+        # where PRD 11 puts them, disabled, and the tooltip says so.
         self.concept = QLineEdit()
         self.concept.setObjectName("concept")
         self.concept.setPlaceholderText("Concept, e.g. car")
@@ -294,20 +344,15 @@ class MainWindow(QMainWindow):
         self.concept_go = QPushButton("Go")
         tb.addWidget(self.concept_go)
         tb.addSeparator()
-        # Track (propagate, FR-SEG-04): a button per direction, enabled with its action.
-        self.track_buttons: dict[str, QToolButton] = {}
-        for d in ("bwd", "fwd", "both"):
-            btn = QToolButton()
-            btn.setObjectName(f"track_{d}")
-            btn.setDefaultAction(self.act_propagate[d])
-            tb.addWidget(btn)
-            self.track_buttons[d] = btn
-        self.propagate_btn = self.track_buttons["fwd"]
         self.splines_btn = QPushButton("Splines")
         tb.addWidget(self.splines_btn)
         self.export_btn = QToolButton()
         self.export_btn.setText("Export")
         tb.addWidget(self.export_btn)
+        for w, tip in NOT_BUILT.items():
+            widget = getattr(self, w)
+            widget.setToolTip(tip)
+            widget.setEnabled(False)
         # FR-APP-02: a full-width banner under the toolbar when the engine stops.
         self.addToolBarBreak()
         self.banner = QToolBar("Engine")
@@ -326,10 +371,28 @@ class MainWindow(QMainWindow):
         self.banner.addWidget(self.banner_restart)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.banner)
         self.banner.setVisible(False)
-        self._session_widgets = [self.concept, self.concept_go]
-        self._session_widgets += [self.splines_btn, self.export_btn]
-        for w in self._session_widgets:
-            w.setEnabled(False)
+
+    def _build_track_bar(self) -> QWidget:
+        """Track (propagate, FR-SEG-04) below the viewer (owner, 2026-10-21): a button per
+        direction, enabled with its action; backward on the left, forward on the right."""
+        bar = QWidget()
+        bar.setObjectName("track_bar")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(8, 4, 8, 4)
+        row.addStretch(1)
+        self.track_buttons: dict[str, QToolButton] = {}
+        for d in ("bwd", "both", "fwd"):
+            act = self.act_propagate[d]
+            act.setIcon(track_icon(d))  # the Track menu shows it too
+            btn = QToolButton()
+            btn.setObjectName(f"track_{d}")
+            btn.setDefaultAction(act)
+            btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            row.addWidget(btn)
+            self.track_buttons[d] = btn
+        row.addStretch(1)
+        self.propagate_btn = self.track_buttons["fwd"]
+        return bar
 
     def _build_docks(self) -> None:
         self.objects = ObjectList()
@@ -422,6 +485,57 @@ class MainWindow(QMainWindow):
         if folder:
             self.open_project(Path(folder))
 
+    def _fill_recent(self) -> None:
+        """File > Open recent (FR-PRJ-04): the projects opened on this machine, most recent
+        first, read again each time the menu opens (another window may have added one)."""
+        self._recent = recent.load()
+        menu = self.recent_menu
+        menu.clear()
+        metrics = menu.fontMetrics()
+        for i, folder in enumerate(self._recent, 1):
+            number = f"&{i}" if i < 10 else "1&0"
+            name = folder.name.replace("&", "&&")
+            where = metrics.elidedText(str(folder.parent), Qt.TextElideMode.ElideMiddle, 360)
+            is_open = self.folder is not None and recent.same(folder, self.folder)
+            act = menu.addAction(f"{number}  {name}{' (open)' if is_open else ''}\t{where}")
+            act.setToolTip(str(folder))
+            act.setEnabled(not is_open)
+            act.triggered.connect(lambda _=False, f=folder: self.open_recent(f))
+        if not self._recent:
+            menu.addAction("No recent projects").setEnabled(False)
+        menu.addSeparator()
+        clear = menu.addAction("&Clear list", self._clear_recent)
+        clear.setEnabled(bool(self._recent))
+
+    def open_recent(self, folder: Path) -> None:
+        """Open a project from the recent list. One that is gone (moved, deleted, a drive
+        not mounted) can be taken off the list. The check runs on a worker: a network
+        share that does not answer must not hold the UI (NFR-01)."""
+
+        def checked(found: Any, err: BaseException | None) -> None:
+            if found and err is None:
+                self.open_project(folder)
+                return
+            self.last_message = f"{folder} was not found"
+            self._ask(
+                "Project not found",
+                f"{folder.name} is no longer in {folder.parent}: it was moved or deleted, or "
+                "its drive is not connected.\n\nRemove it from Open recent?",
+                "Remove",
+                lambda: self._forget_recent(folder),
+            )
+
+        self._work.run(lambda: (folder / "project.json").is_file(), checked)
+
+    def _forget_recent(self, folder: Path) -> None:
+        self._recent = recent.remove(folder)
+        self._update_guide()
+
+    def _clear_recent(self) -> None:
+        recent.clear()
+        self._recent = []
+        self._update_guide()
+
     def _warn(self, title: str, text: str) -> None:
         """A warning that does not block the event loop (window-modal)."""
         self.last_message = text
@@ -434,6 +548,13 @@ class MainWindow(QMainWindow):
 
     def open_project(self, folder: Path) -> None:
         """Load the project, start the engine if needed and open its session."""
+        if not (folder / "project.json").is_file():  # before the lock: nothing is touched
+            self._warn(
+                "Not a project",
+                f"{folder} is not a SAM 3 Roto project: it has no project.json. "
+                f"Pick the project's {PROJECT_EXT} folder.",
+            )
+            return
         try:
             lock = ProjectLock.acquire(folder)  # PRD 12
         except ProjectLocked as e:
@@ -445,6 +566,7 @@ class MainWindow(QMainWindow):
         self.undo.clear()  # the stack belongs to one open project (decision 0012 item 4)
         self.project = Project.load(folder)
         self.folder = folder
+        self._recent = recent.add(folder)  # File > Open recent
         self._log = PromptLog(folder / "prompts.jsonl")
         self._layers = layer_state(self.project)
         self.session = None
@@ -492,8 +614,6 @@ class MainWindow(QMainWindow):
         self._phase = "ready"
         self._set_engine_state(f"ready, {result['frame_count']} frames")
         self._poll_engine()
-        for w in self._session_widgets:
-            w.setEnabled(True)
         if why == "restart":
             self.banner.setVisible(False)
             self._message("The engine was restarted; saved masks are kept")
@@ -805,8 +925,6 @@ class MainWindow(QMainWindow):
         self.session = None
         self.job = None
         self._end_job()
-        for w in self._session_widgets:
-            w.setEnabled(False)
         self._set_engine_state(f"lost ({why})")
         self._phase = "lost"
         self._prompting = 0
@@ -949,8 +1067,6 @@ class MainWindow(QMainWindow):
         self._show_shot_info()
         self.color_tab.set_color(self.project.color)
         self.session = None  # until the new model frames are built
-        for w in self._session_widgets:
-            w.setEnabled(False)
         self._set_engine_state("building model frames")
         self._frames_built = (0, 0)
         self._update_actions()
@@ -1309,7 +1425,7 @@ class MainWindow(QMainWindow):
     def guide_state(self) -> GuideState:
         """What `guide.next_step` needs, from the window's state."""
         if self.project is None:
-            return GuideState(note=self._note)
+            return GuideState(note=self._note, recent=bool(self._recent))
         objs = {o.id: o for o in self.project.objects}
         sel = objs.get(self.selected_obj) if self.selected_obj else None
         states = self.mask_states.get(sel.id, {}) if sel else {}
@@ -1361,6 +1477,7 @@ class MainWindow(QMainWindow):
         actions = {
             "new": self.new_project,
             "open": self._ask_open,
+            "recent": self._pop_recent,
             "preflight": self.show_preflight,
             "weights": self.setup_weights,
             "add_point": lambda: self.pick_tool("add_point"),
@@ -1368,6 +1485,11 @@ class MainWindow(QMainWindow):
             "cancel": self.cancel_job,
         }
         actions[key]()
+
+    def _pop_recent(self) -> None:
+        """The guide's Open recent button: the File > Open recent menu, under the button."""
+        btn = self.guide.buttons["recent"]
+        self.recent_menu.popup(btn.mapToGlobal(btn.rect().bottomLeft()))
 
     # Saving -----------------------------------------------------------------------------
 
