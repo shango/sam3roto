@@ -99,6 +99,17 @@ def probe(path: Path) -> ExrInfo:
         inp.close()
 
 
+def data_size(path: Path, rgb_source: str = RGB_DEFAULT) -> tuple[int, int]:
+    """Width and height of what `read_rgb` returns: the data window of the source's part,
+    from the header alone."""
+    part_name = rgb_source.rpartition(":")[0]
+    for i, part in enumerate(probe(path).parts):
+        if (not part_name and i == 0) or part.name == part_name:
+            x0, y0, x1, y1 = part.data_window
+            return x1 - x0 + 1, y1 - y0 + 1
+    raise KeyError(f"{path}: no part named {part_name!r}")
+
+
 def read_rgb(path: Path, rgb_source: str = RGB_DEFAULT, fmt: str = "float") -> np.ndarray:
     """Read the data window of the chosen RGB source as (H, W, 3) float32 or float16."""
     part_name, _, names = rgb_source.rpartition(":")

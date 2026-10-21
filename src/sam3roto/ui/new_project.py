@@ -229,10 +229,16 @@ class NewProjectDialog(QDialog):
         pattern, hold = self.plate.pattern, self.hold.isChecked()
         rgb, long_edge = self.rgb.currentText() or "R,G,B", self.long_edge.value()
         self.creating = True
-        self.found.setText("Creating the project (reading sample frames for the exposure)...")
+        self.found.setText("Creating the project: measuring the exposure...")
         self._update()
+
+        def measured(done: int, total: int) -> None:  # on a reading thread
+            self._worker.post(
+                lambda: self.found.setText(f"Measuring the exposure: frame {done} of {total}")
+            )
+
         self._worker.run(
-            lambda: create_project(pattern, folder, rgb, hold, long_edge),
+            lambda: create_project(pattern, folder, rgb, hold, long_edge, measured),
             lambda r, e: self._made(folder, e),
         )
 

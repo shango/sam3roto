@@ -1,5 +1,6 @@
 """FR-COL-01: model-input color transform matches reference values to 1/255."""
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import numpy as np
@@ -9,7 +10,9 @@ from sam3roto.io.model_input import (
     COLOR_RANGES,
     GAIN_MAX,
     GAIN_MIN,
+    REC709_LUMA,
     ColorParams,
+    GainMeter,
     apply_lut,
     compute_gain,
     model_lut,
@@ -165,3 +168,65 @@ def test_lut_within_one_step_for_float32() -> None:
     ref = to_model_uint8(rgb, 1.3, 0.8).astype(int)
     fast = apply_lut(rgb, model_lut(1.3, 0.8)).astype(int)
     assert np.abs(fast - ref).max() <= 1
+
+
+def _numpy_gain(frames: list[np.ndarray], w: float = 0.9, ev: float = 0.0) -> float:
+    """Step 2 as `compute_gain` was first written: every luminance value at once."""
+    lum = np.concatenate([(sanitize(f) @ REC709_LUMA).ravel() for f in frames])
+    p99 = float(np.percentile(lum, 99))
+    base = GAIN_MAX if p99 <= 0.0 else float(np.clip(w / p99, GAIN_MIN, GAIN_MAX))
+    return base * 2.0**ev
+
+
+def _pixels(frames: list[np.ndarray]) -> int:
+    return sum(f.shape[0] * f.shape[1] for f in frames)
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_gain_meter_p99_is_numpy_percentile_to_the_bit(seed: int) -> None:
+    """FR-COL-01, decision 0015 item 1: frames merged one at a time, in any order, keeping
+    only the brightest 1%, give exactly np.percentile's P99 (ties, zeros, bad values)."""
+    rng = np.random.default_rng(seed)
+    frames = []
+    for _ in range(int(rng.integers(1, 7))):
+        shape = (int(rng.integers(1, 60)), int(rng.integers(1, 70)), 3)
+        frames.append(rng.lognormal(-2.0, 1.5, shape).astype(np.float32))
+    if seed % 2:  # many ties
+        frames = [np.round(f * 4) / 4 for f in frames]
+    if seed % 3 == 0:
+        frames[0][0, 0] = [np.nan, -1.0, np.inf]
+    meter = GainMeter(_pixels(frames))
+    for i in rng.permutation(len(frames)):
+        meter.add(frames[i])
+    lum = np.concatenate([(sanitize(f) @ REC709_LUMA).ravel() for f in frames])
+    assert meter.p99() == float(np.percentile(lum, 99))
+    assert meter.gain(0.9, 0.5) == _numpy_gain(frames, 0.9, 0.5)
+
+
+@pytest.mark.parametrize("shape", [(1, 1, 3), (1, 2, 3), (3, 1, 3), (101, 1, 3)])
+def test_gain_meter_tiny_frames(shape: tuple[int, int, int]) -> None:
+    rng = np.random.default_rng(1)
+    frame = rng.random(shape, dtype=np.float32)
+    meter = GainMeter(shape[0] * shape[1])
+    meter.add(frame)
+    assert meter.gain() == _numpy_gain([frame])
+
+
+def test_gain_meter_large_frames_from_threads() -> None:
+    """Decision 0015 item 1: the reading threads add frames as they finish."""
+    rng = np.random.default_rng(3)
+    frames = [rng.lognormal(-1.0, 1.0, (240, 320, 3)).astype(np.float32) for _ in range(8)]
+    meter = GainMeter(_pixels(frames))
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(meter.add, frames))
+    assert meter.gain() == _numpy_gain(frames)
+    assert compute_gain(frames) == _numpy_gain(frames)
+
+
+def test_gain_meter_needs_every_pixel_it_was_promised() -> None:
+    meter = GainMeter(10)
+    meter.add(np.ones((2, 3, 3), np.float32))
+    with pytest.raises(ValueError, match="6 of 10"):
+        meter.p99()
+    with pytest.raises(ValueError, match="more than"):
+        meter.add(np.ones((2, 3, 3), np.float32))

@@ -6,6 +6,7 @@ SAM receives. Pure numpy, no global state. The plate data is never modified.
 
 import hashlib
 import json
+import threading
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 
@@ -52,15 +53,67 @@ def sample_frame_indices(frame_count: int, n: int = SAMPLE_FRAMES) -> list[int]:
     return sorted({round(i) for i in np.linspace(0, frame_count - 1, n)})
 
 
+class GainMeter:
+    """Step 2 for frames that arrive one at a time, in any order, from any thread (decision
+    0015 item 1): exactly `np.percentile(lum, 99)` over every frame's luminance, holding
+    only the brightest 1% of values instead of every frame. `pixels`: the total to come."""
+
+    def __init__(self, pixels: int) -> None:
+        if pixels < 1:
+            raise ValueError("no pixels to measure")
+        self.pixels = pixels
+        # np.percentile(a, 99), method "linear": order statistics k and k + 1, weight t.
+        virtual = (pixels - 1) * np.true_divide(99, 100)
+        k = np.floor(virtual)
+        self._t = float(virtual - k)
+        self._keep = pixels - int(k)  # order statistics k .. pixels - 1
+        self._top = np.empty(0, np.float32)
+        self._seen = 0
+        self._lock = threading.Lock()
+
+    def add(self, rgb: np.ndarray) -> None:
+        """One frame (H, W, 3). Its luminance is computed outside the lock."""
+        lum = (sanitize(rgb) @ REC709_LUMA).ravel()
+        with self._lock:
+            if self._seen + lum.size > self.pixels:
+                raise ValueError(f"more than the {self.pixels} pixels promised")
+            self._seen += lum.size
+            if self._top.size == self._keep:  # a value equal to the floor changes nothing
+                lum = lum[lum > self._top.min()]
+            top = np.concatenate([self._top, lum])
+            if top.size > self._keep:
+                top = np.partition(top, top.size - self._keep)[top.size - self._keep :]
+            self._top = top
+
+    def p99(self) -> float:
+        with self._lock:
+            if self._seen != self.pixels:
+                raise ValueError(f"{self._seen} of {self.pixels} pixels measured")
+            two = np.sort(np.partition(self._top, 1)[:2]) if self._top.size > 1 else self._top
+        a, b = two[0], two[-1]
+        # numpy's _lerp on float32 values with a Python float weight, as np.percentile does
+        diff = b - a
+        out = a + diff * self._t
+        if self._t >= 0.5:
+            out = b - diff * (1 - self._t)
+        return float(out)
+
+    def gain(self, w: float = 0.9, ev: float = 0.0) -> float:
+        """g including the 2^ev offset."""
+        p99 = self.p99()
+        base = GAIN_MAX if p99 <= 0.0 else float(np.clip(w / p99, GAIN_MIN, GAIN_MAX))
+        return base * 2.0**ev
+
+
 def compute_gain(frames: Sequence[np.ndarray], w: float = 0.9, ev: float = 0.0) -> float:
     """Step 2: shot-wide gain from the 99th percentile of Rec.709 luminance.
 
     `frames` are the sampled plate frames (H, W, 3). Returns g including the 2^ev offset.
     """
-    lum = np.concatenate([(sanitize(f) @ REC709_LUMA).ravel() for f in frames])
-    p99 = float(np.percentile(lum, 99))
-    base = GAIN_MAX if p99 <= 0.0 else float(np.clip(w / p99, GAIN_MIN, GAIN_MAX))
-    return base * 2.0**ev
+    meter = GainMeter(sum(f.shape[0] * f.shape[1] for f in frames))
+    for f in frames:
+        meter.add(f)
+    return meter.gain(w, ev)
 
 
 def rescale_gain(gain: float, old_ev: float, new_ev: float) -> float:

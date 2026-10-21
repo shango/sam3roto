@@ -34,10 +34,14 @@ def test_dialog_finds_the_plate_and_creates_the_project(
     dlg.long_edge.setValue(1024)
     made: list[Path] = []
     dlg.created.connect(made.append)
+    texts: list[str] = []
+    set_text = dlg.found.setText
+    dlg.found.setText = lambda t: (texts.append(t), set_text(t))  # type: ignore[method-assign]
     dlg.make_project()
     assert not dlg.create_btn.isEnabled()  # once
     wait_until(lambda: bool(made))
     assert made == [tmp_path / "new.s3r"]
+    assert "Measuring the exposure: frame 8 of 8" in texts  # decision 0015 item 1
     proj = Project.load(made[0])
     assert (proj.plate.first, proj.plate.last, proj.plate.width) == (1001, 1008, 160)
     assert proj.color.gain is not None and proj.color.long_edge == 1024
