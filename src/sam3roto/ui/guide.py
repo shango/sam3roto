@@ -32,11 +32,13 @@ ACTIONS = {  # key: button text
 DIRECTION_WORDS = {"fwd": "forward", "bwd": "backward", "both": "both ways"}
 LOAD_TIME = "about 30 s"
 CLICK_HINT = "Alt + click marks what to leave out."
-# SAM 3.1 gets unsure with many clicks on one frame (ELOT0191: 2 clicks or a box leave about
-# 20 holes, 16 clicks 304); from the third the guide says so (owner, session 20).
+# SAM 3.1 gets unsure with many clicks on one frame (ELOT0191: 2 clicks leave about 20
+# holes, 16 clicks 304). A prompt made from scratch is cleaned by tracking the frame from its
+# own memory (decision 0017); a correction is not (it would undo the correction), so from its
+# third click the guide says so (owner, session 20).
 MANY_CLICKS = 3
 FEW_CLICKS = (
-    "SAM 3.1 gives its cleanest mask from one or two clicks or a box (B); more can leave "
+    "A correction on a tracked frame is cleanest with one or two clicks; more can leave "
     "specks and holes, and Ctrl+Z undoes the last click."
 )
 
@@ -57,6 +59,7 @@ class GuideState:
     stale: int = 0  # its stale masks (Color tab change, decision 0013)
     on_frame: str = ""  # its mask on this frame: "", "mask", "empty" or "stale"
     clicks: int = 0  # its active clicks on this frame, positive and negative
+    correcting: bool = False  # those clicks correct a tracked mask (decision 0012 item 3)
     prompting: int = 0  # prompts waiting for their mask
     load_left: int | None = None  # seconds SAM 3.1 still needs, from the last load's time
     job: str = ""  # direction of the running propagation (fwd, bwd, both)
@@ -151,7 +154,7 @@ def next_step(s: GuideState) -> Guide:
             "Press P to track it again from here."
         )
         return Guide(INFO, _join(s.note, text), ("propagate",))
-    many = s.on_frame == "mask" and s.clicks >= MANY_CLICKS
+    many = s.on_frame == "mask" and s.correcting and s.clicks >= MANY_CLICKS
     if s.masked <= 1 and many:
         text = (
             f"{name} has a mask from {s.clicks} clicks on this frame. {FEW_CLICKS} "

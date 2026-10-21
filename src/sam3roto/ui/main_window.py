@@ -216,6 +216,7 @@ class MainWindow(QMainWindow):
         self.autosave.timeout.connect(self._autosave)
         self._overlay_frame: int | None = None  # frame whose masks the viewer shows
         self.mask_states: dict[str, dict[int, tuple[int, bool]]] = {}  # frame_states()
+        self._corrected: set[tuple[str, int]] = set()  # (obj, frame): last prompt was seeded
         self.playing = QTimer(self)
         self.playing.timeout.connect(self._play_step)
         self._strips_later = QTimer(self)  # strips refresh at most every 250 ms
@@ -801,6 +802,7 @@ class MainWindow(QMainWindow):
         self.go_to(int(saved.get("frame", plate.first)))
         self.viewer.fit()
         self.mask_states = {}
+        self._corrected.clear()
         self._refresh_strips()
 
     def _ahead(self) -> list[int]:
@@ -1500,6 +1502,10 @@ class MainWindow(QMainWindow):
             # The mask's area comes with the reply; the strips catch up a moment later.
             area = int(result.get("area", 1))
             self.mask_states.setdefault(prompt.obj, {})[prompt.frame] = (area, False)
+            if result.get("seeded"):  # a correction keeps SAM's click output (decision 0017)
+                self._corrected.add((prompt.obj, prompt.frame))
+            else:
+                self._corrected.discard((prompt.obj, prompt.frame))
             self._push(PromptStep(self, prompt, result["job"], created))
 
         self._engine_call(method, params, done)
@@ -1615,6 +1621,7 @@ class MainWindow(QMainWindow):
             stale=sum(1 for _, s in states.values() if s),
             on_frame=on_frame,
             clicks=clicks,
+            correcting=sel is not None and (sel.id, self.frame) in self._corrected,
             prompting=self._prompting,
             load_left=self._load_left,
             job=self._job_dir if running else "",

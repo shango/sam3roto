@@ -188,7 +188,7 @@ class FakeSamAdapter:
                 cv2.circle(mask.view(np.uint8), (int(x), int(y)), 6, 0, -1)
         self.objs[obj] = mask
         self.group[obj] = None
-        return MaskResult(obj, mask, fake_logits(mask), 1.0)
+        return MaskResult(obj, mask, fake_logits(mask), 1.0, seeded=start is not None)
 
     def add_box(self, frame: int, obj: str, box: tuple[float, float, float, float]) -> MaskResult:
         self._hold(frame, obj)["box"] = tuple(box)

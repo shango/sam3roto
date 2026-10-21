@@ -26,6 +26,11 @@ PERSON = [(1034.0, 276.0), (1004.0, 676.0), (580.0, 840.0)]
 SPEAKER = [(1720.0, 880.0)]
 PERSON_BOX = (389.0, 102.0, 1413.0, 1147.0)
 HEADREST_BOX = (0.0, 361.0, 243.0, 498.0)  # left headrest, touches the frame edge
+# The owner's clicks on 1001 (session 21): head, chest, a negative on the seat, the jacket,
+# then a negative in each gap between arm and body (the gaps seen on 1002).
+OWNER = [(1027.8, 207.2), (1016.0, 738.6), (649.2, 449.4), (839.7, 656.3)]
+OWNER += [(1111.0, 992.0), (662.0, 909.0)]
+OWNER_LABELS = [1, 1, 0, 1, 0, 0]
 N = 60  # frames per test session
 
 
@@ -315,6 +320,46 @@ def test_correction_starts_from_the_mask_on_screen(adapter, mf: ModelFrames) -> 
     assert lone.sum() < 0.1 * person.sum()
     assert kept > 0.9 and left < 0.2, (kept, left)
     assert mask_iou(again, based) > 0.98
+
+
+def _specks_and_holes(m: np.ndarray) -> tuple[int, int]:
+    """Islands besides the largest, and background pieces that do not touch the edge."""
+    import cv2
+
+    n = cv2.connectedComponents(m.astype(np.uint8), connectivity=8)[0]
+    st = cv2.connectedComponentsWithStats((~m).astype(np.uint8), connectivity=4)[2]
+    h, w = m.shape
+    holes = sum(1 for x, y, bw, bh, _ in st[1:] if x > 0 and y > 0 and x + bw < w and y + bh < h)
+    return max(n - 2, 0), holes
+
+
+def test_prompt_mask_is_tracked_from_its_own_memory(adapter, mf: ModelFrames, monkeypatch) -> None:
+    """Decision 0017 (FR-SEG-01): SAM 3.1 decodes a clicked frame from the bare image
+    features and gets unsure with more clicks, so a prompt's mask is that frame tracked from
+    its own memory. The owner's six clicks on 1001: the click output has 71 specks and 242
+    holes with the gaps between arm and body half filled; tracked from its own memory, no
+    specks, the two gaps cut out, every click honoured. A correction keeps the click output."""
+    adapter.open(_folder(mf, 0, 8), 8)
+    r = adapter.add_points(0, "person", OWNER, OWNER_LABELS)
+    raw = lg.to_mask(adapter.tap.frames[0][adapter._up["person"]], *r.mask.shape)
+    assert r.logits is not None
+    unsure = float((np.abs(lg.upsample(r.logits, *r.mask.shape)) < 1).mean())
+    (raw_specks, raw_holes), (specks, holes) = _specks_and_holes(raw), _specks_and_holes(r.mask)
+    print(f"click output {raw_specks} specks, {raw_holes} holes; own memory {specks} specks,")
+    print(f"{holes} holes, {unsure:.2%} unsure")
+    assert not r.seeded and _logits_agree(r) > 0.999
+    assert raw_specks > 20 and raw_holes > 100  # measured 71 and 242
+    assert specks <= 2 and holes <= 6 and unsure < 0.015  # measured 0, 3, 0.76%
+    for (x, y), label in zip(OWNER, OWNER_LABELS, strict=True):
+        assert r.mask[int(y), int(x)] == bool(label), (x, y)
+    tracked = _run(adapter, 0, 7, ["person"])
+    assert mask_iou(r.mask, tracked[1]["person"].mask) > 0.98  # measured 0.99
+    steps: list[object] = []
+    step = adapter._own_memory
+    monkeypatch.setattr(adapter, "_own_memory", lambda *a: steps.append(a) or step(*a))
+    fix = adapter.add_points(5, "person", [OWNER[0]], [1], base=tracked[5]["person"].mask)
+    adapter.close()
+    assert fix.seeded and not steps
 
 
 def test_occluder_split_seed_covers_both_pieces(adapter, mf: ModelFrames) -> None:

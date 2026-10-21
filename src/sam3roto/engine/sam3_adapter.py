@@ -25,6 +25,11 @@ How SAM 3.1 is driven (decision 0007):
   inference mode itself.
 - Logits are captured where upstream makes masks (click, tracker pass, detector pass) and
   returned at their native 288x288.
+- A prompt's mask is the frame tracked from its own memory alone (decision 0017):
+  upstream decodes a prompted frame from the bare image features and gets unsure with
+  more clicks, while frames tracked from that output's memory come out clean. Corrections
+  (prompts seeded from the mask on screen) keep the click output, which the step would
+  pull back towards the tracked mask.
 """
 
 import logging
@@ -54,6 +59,7 @@ from sam3roto.engine.seeding import (
     seed_points,
 )
 from sam3roto.rpc.protocol import RpcError
+from sam3roto.store import logits as lg
 
 log = logging.getLogger("sam3roto.engine.sam3")
 
@@ -445,8 +451,8 @@ class Sam31Adapter:
         up = self._up[obj]
         mask, score = self._mask(outputs, up)
         assert self.tap is not None
-        lg = self.tap.frames.get(frame, {}).get(up)
-        return MaskResult(obj, mask, None if lg is None else lg.astype(np.float32), score)
+        low = self.tap.frames.get(frame, {}).get(up)
+        return MaskResult(obj, mask, None if low is None else low.astype(np.float32), score)
 
     # Click group --------------------------------------------------------------
 
@@ -557,7 +563,40 @@ class Sam31Adapter:
             p = c.prompts.setdefault(frame, _Prompt())
             for k, v in change.items():
                 setattr(p, k, v)
-            return self._result(obj, frame, self._send(obj, frame))
+            r = self._result(obj, frame, self._send(obj, frame))
+            r.seeded = bool(p.seed_points)
+            if not r.seeded and (own := self._own_memory(obj, frame)) is not None:
+                r.logits = own
+                r.mask = lg.to_mask(own, self.h, self.w)
+            return r
+
+    def _own_memory(self, obj: str, frame: int) -> np.ndarray | None:
+        """`obj`'s logits on `frame` tracked from that frame's own memory alone (decision
+        0017): one tracker step, nothing stored. After a click upstream has encoded the
+        frame's output into memory (`propagate_in_video_preflight` in
+        `add_sam2_new_points`). None if that output is not a conditioning one."""
+        model = self.predictor.model
+        up = self._up[obj]
+        states = model._get_sam2_inference_states_by_obj_ids(self._state(), [up])
+        if len(states) != 1:
+            return None
+        st = states[0]
+        cond = st["output_dict"]["cond_frame_outputs"].get(frame)
+        if cond is None or cond.get("maskmem_features") is None:
+            return None
+        tracker = model.tracker
+        _, pred = tracker._run_single_frame_inference(
+            inference_state=st,
+            output_dict={"cond_frame_outputs": {frame: cond}, "non_cond_frame_outputs": {}},
+            frame_idx=frame,
+            batch_size=tracker._get_obj_num(st),
+            is_init_cond_frame=False,
+            point_inputs=None,
+            mask_inputs=None,
+            reverse=False,
+            run_mem_encoder=False,
+        )
+        return pred[st["obj_id_to_idx"][up], 0].float().cpu().numpy()
 
     def add_points(
         self,

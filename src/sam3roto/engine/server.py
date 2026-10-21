@@ -445,6 +445,7 @@ class Engine:
             "job": job,
             "score": r.score,
             "area": int(masks[r.obj].sum()),  # 0: SAM found nothing (FR-APP-07)
+            "seeded": r.seeded,  # a correction, started from the mask on screen (0012 item 3)
         }
 
     def _base(self, obj: str, frame: int) -> tuple[Any, list[Any]]:

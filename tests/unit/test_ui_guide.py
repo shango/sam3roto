@@ -88,20 +88,23 @@ def test_a_note_leads_the_next_step() -> None:
 
 
 @pytest.mark.parametrize("masked", [1, 8])
-def test_many_clicks_on_a_frame_suggest_one_or_two(masked: int) -> None:
-    """FR-APP-07: SAM 3.1's mask gets specks and holes with many clicks on one frame (16
-    clicks: 304 holes; 2 clicks or a box: about 20), so from the third the guide says so."""
-    state = {**SELECTED, "masked": masked, "on_frame": "mask"}
+def test_many_correction_clicks_suggest_one_or_two(masked: int) -> None:
+    """FR-APP-07: a correction gets specks and holes with many clicks on one frame (SAM 3.1's
+    click output, kept for corrections), so from the third the guide says so. A prompt made
+    from scratch is tracked from its own memory and stays clean (decision 0017): no hint."""
+    state = {**SELECTED, "masked": masked, "on_frame": "mask", "correcting": True}
     for clicks in (0, 1, 2):
         assert "one or two clicks" not in next_step(GuideState(**state, clicks=clicks)).text
     g = next_step(GuideState(**state, clicks=3))
-    assert g.tone == DONE and "3 clicks" in g.text and "one or two clicks or a box (B)" in g.text
+    assert g.tone == DONE and "3 clicks" in g.text and "cleanest with one or two clicks" in g.text
     assert "Ctrl+Z" in g.text and "press P" in g.text
     assert g.actions == next_step(GuideState(**state)).actions  # the next step stays
     assert "—" not in g.text
     for on_frame in ("", "empty", "stale"):  # only a mask made from those clicks
         g = next_step(GuideState(**{**state, "on_frame": on_frame}, clicks=5))
         assert "one or two clicks" not in g.text
+    g = next_step(GuideState(**{**state, "correcting": False}, clicks=16))
+    assert "one or two clicks" not in g.text
 
 
 # The window ------------------------------------------------------------------------------
@@ -195,10 +198,12 @@ def test_guide_follows_a_click_and_a_track(
     win.close()
 
 
-def test_the_third_click_on_a_frame_brings_the_hint(
+def test_the_third_correction_click_brings_the_hint(
     qapp: QApplication, fake_engine_args: list[str], ui_project: Path, wait_until: Any
 ) -> None:
-    """FR-APP-07: the window counts the selected object's clicks on the frame on screen."""
+    """FR-APP-07, decision 0017: the window counts the selected object's clicks on the frame
+    on screen, and the engine says which prompts were corrections (seeded from the tracked
+    mask); clicks made from scratch bring no hint."""
     win = _window(fake_engine_args, ui_project, wait_until)
     win.pick_tool("add_point")
     win.go_to(FIRST)
@@ -206,12 +211,23 @@ def test_the_third_click_on_a_frame_brings_the_hint(
     for i, dx in enumerate((0, -6, 6)):
         _click(win, cx + dx, cy)
         wait_until(lambda n=i + 1: win.undo.count() == n and win._pending == 0)
+    assert "one or two clicks" not in _guide(win)[1]  # made from scratch
+    win.propagate("fwd")
+    wait_until(lambda: win.job is None and win.undo.count() == 4)
+    frame, obj = FIRST + 2, win.selected_obj
+    assert obj is not None
+    win.go_to(frame)
+    wait_until(lambda: win.frame == frame and win.mask_states.get(obj, {}).get(frame))
+    cx, cy = _center(frame)
+    for i, dx in enumerate((0, -6, 6)):
+        _click(win, cx + dx, cy)
+        wait_until(lambda n=i + 5: win.undo.count() == n and win._pending == 0)
         assert ("one or two clicks" in _guide(win)[1]) == (i == 2)
     assert "3 clicks" in _guide(win)[1]
     win.undo.undo()  # back to two clicks
     wait_until(lambda: win._pending == 0 and "one or two clicks" not in _guide(win)[1])
-    win.go_to(FIRST + 1)  # another frame has none of them
-    wait_until(lambda: win.frame == FIRST + 1)
+    win.go_to(FIRST + 3)  # another frame has none of them
+    wait_until(lambda: win.frame == FIRST + 3)
     assert "one or two clicks" not in _guide(win)[1]
     win.close()
 

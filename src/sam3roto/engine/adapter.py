@@ -21,6 +21,7 @@ class MaskResult:
     mask: np.ndarray  # (H, W) bool, model-frame resolution
     logits: np.ndarray | None = None  # low-resolution logits covering the whole frame
     score: float | None = None
+    seeded: bool = False  # a prompt that started from the mask on screen (0012 item 3)
 
 
 @dataclass
