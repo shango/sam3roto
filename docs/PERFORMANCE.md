@@ -72,7 +72,7 @@ Rules:
 | PRF-G11 | CPU worker processes | cores minus 2, max 8 | 1 to cores | `next_job` | Machine | Process pool for spline solves, view scoring and exports; BLAS stays at 1 thread per process (see HANDOFF, BLAS threading) |
 | PRF-G12 | Frame loader threads | 4 | 1 to 16 | `live` | Machine | EXR and image decode for the viewer |
 | PRF-G13 | Viewer proxy RAM | 4 GB | 1 to 64 GB | `live` | Machine | NFR-02 playback cache |
-| PRF-G14 | Viewer proxy resolution | Full | Full, Half, Quarter | `live` | Machine | Half quadruples how many frames fit in the proxy cache |
+| PRF-G14 | Viewer proxy resolution | Half | Full, Half, Quarter | `live` | Machine | Half quadruples how many frames fit in the proxy cache; the plate cache pass writes proxies at this size to `cache/viewer/` (decision 0015) |
 | PRF-G15 | Overlay redraw rate | 30 Hz | 5 to 60 Hz | `live` | Machine | Throttles mask and spline overlay repaints while masks stream in |
 
 ## 6. Roto mode controls
@@ -205,7 +205,7 @@ Preset values live in `src/sam3roto/perf/presets.toml`, one table per mode. Valu
 | PRF-R08 store logits | On | On | Off | On |
 | PRF-S01 flow | MEDIUM | MEDIUM | FAST | MEDIUM |
 | PRF-S05 solver evals | Unlimited | Unlimited | 25* | Unlimited |
-| PRF-G14 proxy resolution | Full | Full | Half | Half |
+| PRF-G14 proxy resolution | Full | Half | Half | Half |
 
 **3D Object**
 

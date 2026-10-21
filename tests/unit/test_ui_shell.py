@@ -147,3 +147,24 @@ def test_open_project_starts_the_engine_and_session(
     proc = win.bridge.engine.proc
     win.close()
     assert proc.poll() is not None  # the engine exits with the window
+
+
+@pytest.mark.parametrize("frame_pass", ["thread", "process"])
+def test_opening_a_project_caches_the_plate_for_the_viewer(
+    fake_engine_args: list[str], ui_project: Path, wait_until: Any, frame_pass: str
+) -> None:
+    """Decision 0015 item 2: the session's plate cache pass (a child process with SAM 3.1)
+    makes the viewer's proxies too; the cache line fills as they arrive."""
+    win = MainWindow([*fake_engine_args, "--frame-pass", frame_pass])
+    win.open_project(ui_project)
+    wait_until(lambda: win.session is not None)
+    wait_until(lambda: len(win.timeline.cached) == FRAMES, timeout=30)
+    assert win.timeline.cached == set(range(1001, 1001 + FRAMES))
+    assert win.loader is not None and win.loader.proxies is not None
+    assert len(list(win.loader.proxies.glob("*.jpg"))) == FRAMES
+    assert win._session_params()["proxy"] == win._proxy == "half"  # PRF-G14's default
+    win.close()
+    again = MainWindow([*fake_engine_args, "--frame-pass", frame_pass])  # reopened: on disk
+    again.open_project(ui_project)
+    wait_until(lambda: len(again.timeline.cached) == FRAMES)
+    again.close()

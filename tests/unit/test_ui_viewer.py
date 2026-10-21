@@ -4,6 +4,7 @@ FR-COL-03, FR-COL-04, NFR-02 cache)."""
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 import pytest
 from PySide6.QtCore import QPointF, QRectF, QThread
@@ -14,6 +15,7 @@ from sam3roto.io import model_frames
 from sam3roto.io.display import DisplayTransform
 from sam3roto.io.exr import read_rgb
 from sam3roto.io.frame_cache import FrameCache
+from sam3roto.io.plate_cache import PassJob, proxy_path, run
 from sam3roto.io.sequence import scan
 from sam3roto.ui.frames import MODEL, PLATE, FrameLoader
 from sam3roto.ui.main_window import MainWindow
@@ -139,7 +141,7 @@ def test_main_window_steps_frames_and_shows_the_model_view(
     win.open_project(ui_project)
     assert win.frame == 1001 and win.frame_label.text() == "Frame 1001"
     wait_until(lambda: not win.viewer.image.pixmap().isNull())
-    assert win.viewer.image.pixmap().size().toTuple() == (160, 100)
+    assert win.viewer.image.pixmap().size().toTuple() == (80, 50)  # PRF-G14: half
     win.go_to(1002)
     assert win.frame_label.text() == "Frame 1002"
     win.go_to(5000)  # clamped to the plate
@@ -166,4 +168,32 @@ def test_frame_on_screen_overtakes_prefetches(ui_project: Path, wait_until: Any)
     wait_until(lambda: len(order) == 8)
     assert order.index(1001) <= 1  # at most the prefetch already being read goes first
     assert sorted(order) == list(range(1001, 1009))
+    loader.shutdown()
+
+
+def test_loader_reads_the_proxy_the_plate_cache_made(
+    qapp: QApplication, ui_project: Path, wait_until: Any, tmp_path: Path
+) -> None:
+    """Decision 0015 item 2: a frame with a proxy on disk is that JPEG, not a new EXR read."""
+    plate = Project.load(ui_project).plate
+    proxies = tmp_path / "viewer"
+    job = PassJob(
+        pattern=plate.pattern,
+        first=plate.first,
+        last=plate.last,
+        rgb_source=plate.rgb_source,
+        hold_missing=False,
+        gain=1.0,
+        knee=0.8,
+        long_edge=2048,
+        model_dir=str(tmp_path / "model"),
+        proxy_dir=str(proxies),
+        divisor=2,
+    )
+    run(job, lambda e: None)
+    loader = FrameLoader(plate, FrameCache(1 << 30), threads=2, proxy="half", proxies=proxies)
+    wait_until(lambda: loader.get(PLATE, 1003) is not None)
+    raw = cv2.imread(str(proxy_path(proxies, plate.first, 1003)))
+    assert raw is not None
+    np.testing.assert_array_equal(loader.get(PLATE, 1003), cv2.cvtColor(raw, cv2.COLOR_BGR2RGB))
     loader.shutdown()

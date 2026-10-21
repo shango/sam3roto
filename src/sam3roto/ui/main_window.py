@@ -60,6 +60,7 @@ from sam3roto.io.frame_cache import FrameCache
 from sam3roto.io.model_frames import ModelFrames
 from sam3roto.io.model_input import rescale_gain
 from sam3roto.io.new_project import shot_gain
+from sam3roto.io.plate_cache import PROXY_DIVISOR, proxy_folder
 from sam3roto.perf.schema import keys_for
 from sam3roto.perf.store import effective, load_machine
 from sam3roto.rpc.protocol import RpcError
@@ -187,6 +188,7 @@ class MainWindow(QMainWindow):
         self._phase = "none"  # engine: none, starting, opening, ready, lost
         self._model = ("ready", "")  # SAM 3.1 state and error, from engine.status
         self._frames_built = (0, 0)  # model frames built, of (build_frames progress)
+        self._proxy = "half"  # PRF-G14 of the open project's viewer
         self._prompting = 0  # prompts waiting for their mask
         self._problem = ""  # the last failure, shown until the next action
         self._note = ""  # what just finished, shown with the next step
@@ -581,7 +583,6 @@ class MainWindow(QMainWindow):
         self.objects.set_objects(self.project)
         self._start_viewer()
         self.autosave.start()
-        params = {"project": str(folder)}
         if self.bridge is None:
             args = [*self.engine_args, "--settings", json.dumps(engine_settings(self.project))]
             (folder / "logs").mkdir(exist_ok=True)
@@ -592,8 +593,24 @@ class MainWindow(QMainWindow):
             self._set_engine_state("starting")
             self.bridge.start()
         self._phase = "opening"
-        self.bridge.call("session.open", params, self._session_opened)
+        self.bridge.call("session.open", self._session_params(), self._session_opened)
         self._update_guide()
+
+    def _session_params(self) -> dict[str, Any]:
+        """session.open: the plate cache pass makes the frame on screen first, then in to
+        out, with the viewer's proxies (decision 0015 item 2)."""
+        lo, hi = self.in_out()
+        return {
+            "project": str(self.folder),
+            "frame": self.frame,
+            "in_frame": lo,
+            "out_frame": hi,
+            "proxy": self._proxy,
+        }
+
+    def _cached_found(self, frames: Any, err: BaseException | None) -> None:
+        if err is None and frames is not None:
+            self.timeline.set_cached(self.timeline.cached | frames)
 
     def _session_opened(self, result: Any, err: BaseException | None, why: str = "open") -> None:
         """`why`: "open" (a project opened), "restart" (after an engine loss) or "recolor"
@@ -665,15 +682,24 @@ class MainWindow(QMainWindow):
         assert self.project is not None
         if self.loader is not None:
             self.loader.shutdown()
+        assert self.folder is not None
         eff = effective("roto", self.project, load_machine())
         cache = FrameCache(int(eff["proxy_ram_gb"]) << 30)  # PRF-G13
+        self._proxy = str(eff["proxy_resolution"])  # PRF-G14
+        proxies = proxy_folder(self.folder, self.project.plate, PROXY_DIVISOR[self._proxy])
         self.loader = FrameLoader(
-            self.project.plate, cache, int(eff["loader_threads"]), eff["proxy_resolution"], self
+            self.project.plate,
+            cache,
+            int(eff["loader_threads"]),
+            self._proxy,
+            self,
+            proxies=proxies,
         )
         self.loader.ready.connect(self._frame_loaded)
+        self.timeline.set_cached(())
+        self._work.run(lambda: _cached_frames(proxies, self.project), self._cached_found)
         if self.overlays is not None:
             self.overlays.shutdown()
-        assert self.folder is not None
         plate_size = (self.project.plate.width, self.project.plate.height)
         self.overlays = MaskOverlays(self.folder / "masks.sqlite", plate_size, self)
         self.overlays.ready.connect(self._overlay_ready)
@@ -899,6 +925,8 @@ class MainWindow(QMainWindow):
             self._show_job(params)
         elif method == "job_done":
             self._job_done(params)
+        elif method == "cached":  # a viewer proxy on disk (decision 0015 item 2)
+            self.timeline.set_cached(self.timeline.cached | {int(params["frame"])})
 
     def _show_job(self, p: dict[str, Any]) -> None:
         if p.get("job") == "build_frames":
@@ -990,7 +1018,7 @@ class MainWindow(QMainWindow):
         self.bridge.restart()
         self.bridge.call(
             "session.open",
-            {"project": str(self.folder)},
+            self._session_params(),
             lambda r, e: self._session_opened(r, e, why="restart"),
         )
 
@@ -1072,7 +1100,7 @@ class MainWindow(QMainWindow):
         self._update_actions()
         self.bridge.call(
             "session.open",
-            {"project": str(self.folder)},
+            self._session_params(),
             lambda r, e: self._session_opened(r, e, why="recolor"),
         )
 
@@ -1518,3 +1546,11 @@ class MainWindow(QMainWindow):
             self.lock.release()
             self.lock = None
         super().closeEvent(event)
+
+
+def _cached_frames(folder: Path, project: Project | None) -> set[int]:
+    """Frames with a viewer proxy on disk, for the cache line."""
+    if project is None or not folder.is_dir():
+        return set()
+    first = project.plate.first
+    return {first + int(p.stem) for p in folder.glob("*.jpg") if p.stem.isdigit()}

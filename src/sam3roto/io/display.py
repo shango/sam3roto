@@ -27,8 +27,23 @@ class DisplayTransform:
         cfg = ocio.Config.CreateFromBuiltinConfig(CONFIG)
         view = ocio.DisplayViewTransform(src=SOURCE, display=DISPLAY, view=VIEW)
         self._cpu = cfg.getProcessor(view).getDefaultCPUProcessor()
+        self._table: np.ndarray | None = None
 
     def __call__(self, rgb: np.ndarray) -> np.ndarray:
         img = np.array(rgb, dtype=np.float32, order="C")  # a copy: OCIO works in place
         self._cpu.applyRGB(img)
         return (np.clip(img, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+
+    def table(self) -> np.ndarray:
+        """The transform for every float16 bit pattern: (65536,) uint8. This view is the
+        same curve on each channel, so a half image through the table is exactly what
+        OCIO gives (decision 0015 item 2), about four times faster. NaN shows black."""
+        if self._table is None:
+            values = np.arange(65536, dtype=np.uint32).astype(np.uint16).view(np.float16)
+            gray = np.nan_to_num(values.astype(np.float32), nan=0.0)
+            self._table = self(np.repeat(gray[:, None, None], 3, axis=2))[:, 0, 0].copy()
+        return self._table
+
+    def half(self, rgb: np.ndarray) -> np.ndarray:
+        """(H, W, 3) float16 to uint8 display RGB through `table`."""
+        return self.table().take(rgb.view(np.uint16))

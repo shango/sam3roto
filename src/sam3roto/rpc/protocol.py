@@ -38,6 +38,12 @@ class RpcError(Exception):
 
 class SessionOpen(BaseModel):
     project: str
+    # Decision 0015 item 2: the frame on screen is cached first, then in to out; with
+    # `proxy` the same pass makes the viewer's proxies (PRF-G14), reported as `cached`.
+    frame: int | None = None
+    in_frame: int | None = None
+    out_frame: int | None = None
+    proxy: Literal["full", "half", "quarter"] | None = None
 
 
 class PromptPoints(BaseModel):

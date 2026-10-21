@@ -1,16 +1,19 @@
 """Viewer frames off the UI thread (PRD 4: frame loader pool; PRD 11: RAM proxy cache).
 
-Plate frames are read from the EXR (data window, chosen RGB source), put through the OCIO
-display transform and kept as uint8 proxies, at full, half or quarter size (PRF-G14) within
-the proxy RAM budget (PRF-G13), on `loader_threads` threads (PRF-G12). Model frames are the
-JPEGs SAM receives (FR-COL-03), shown as they are. The frame on screen is loaded before any
-prefetch: a UHD EXR takes a large part of a second, and prefetches queue up while stepping.
+Plate frames are uint8 proxies at full, half or quarter size (PRF-G14), kept within the
+proxy RAM budget (PRF-G13), loaded on `loader_threads` threads (PRF-G12). A proxy comes from
+the disk cache the plate cache pass makes (`io.plate_cache`, decision 0015 item 2: a 1920
+JPEG decodes in 12 ms) or, for a frame the pass has not reached yet, from the EXR through the
+OCIO display transform's half-float table (about 330 ms at UHD, was 840 ms through OCIO).
+Model frames are the JPEGs SAM receives (FR-COL-03), shown as they are. The frame on screen
+is loaded before any prefetch.
 """
 
 import itertools
 import queue
 import threading
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Any
 
 import cv2
@@ -23,9 +26,9 @@ from sam3roto.io.display import DisplayTransform
 from sam3roto.io.exr import read_rgb
 from sam3roto.io.frame_cache import FrameCache
 from sam3roto.io.model_frames import ModelFrames
+from sam3roto.io.plate_cache import PROXY_DIVISOR, proxy_path, shrink
 from sam3roto.io.sequence import Sequence, scan
 
-PROXY_DIVISOR = {"full": 1, "half": 2, "quarter": 4}  # PRF-G14
 PLATE, MODEL = "plate", "model"
 NOW, AHEAD = 0, 1  # request priorities: on screen, prefetch
 
@@ -41,11 +44,14 @@ class FrameLoader(QObject):
         threads: int = 4,
         proxy: str = "full",
         parent: QObject | None = None,
+        proxies: Path | None = None,
     ) -> None:
+        """`proxies`: the plate cache pass's folder for this proxy size, if any."""
         super().__init__(parent)
         self.plate = plate
         self.cache = cache
         self.divisor = PROXY_DIVISOR[proxy]
+        self.proxies = proxies
         self.model: ModelFrames | None = None
         self.display = DisplayTransform()
         self._lock = threading.Lock()
@@ -128,14 +134,14 @@ class FrameLoader(QObject):
             if self._seq is None:
                 self._seq = scan(self.plate.pattern, allow_gaps=self.plate.hold_missing)
             seq = self._seq
-        img = self.display(
-            read_rgb(seq.resolve(frame, self.plate.hold_missing), self.plate.rgb_source)
-        )
-        if self.divisor > 1:
-            h, w = img.shape[:2]
-            size = (max(1, w // self.divisor), max(1, h // self.divisor))
-            img = cv2.resize(img, size, interpolation=cv2.INTER_AREA)
-        return img
+        if self.proxies is not None:
+            path = proxy_path(self.proxies, self.plate.first, frame)
+            if path.exists():  # written atomically: complete when it exists
+                img = cv2.imread(str(path), cv2.IMREAD_COLOR)
+                if img is not None:
+                    return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        half = read_rgb(seq.resolve(frame, self.plate.hold_missing), self.plate.rgb_source, "half")
+        return shrink(self.display.half(half), self.divisor)
 
     def _model_frame(self, model: ModelFrames | None, frame: int) -> np.ndarray:
         if model is None:

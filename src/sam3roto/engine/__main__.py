@@ -42,6 +42,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fake-oom-over", type=int, help="simulate OOM above this window size")
     ap.add_argument("--fake-load-s", type=float, default=0.0, help="model load time, s")
     ap.add_argument("--fake-load-error", help="the model never loads, with this error")
+    ap.add_argument(
+        "--frame-pass",
+        choices=("process", "thread"),
+        help="where the plate cache pass runs (default: process for sam3, thread for fake)",
+    )
     a = ap.parse_args(argv)
     if a.preflight:
         from sam3roto.engine.preflight import report
@@ -56,7 +61,10 @@ def main(argv: list[str] | None = None) -> int:
     with listen(a.address, a.family, a.authkey) as listener:
         channel = Channel(listener.accept())
     settings = json.loads(a.settings)
-    engine = Engine(make_adapter(a, settings), channel.send, settings=settings)
+    frame_pass = a.frame_pass or ("thread" if a.adapter == "fake" else "process")
+    engine = Engine(
+        make_adapter(a, settings), channel.send, settings=settings, frame_pass=frame_pass
+    )
     if a.chunk_len is not None:  # outside PRF-R02's range for short synthetic shots
         engine.chunk_len = engine.settings["chunk_len"] = a.chunk_len
     serve(channel, engine)

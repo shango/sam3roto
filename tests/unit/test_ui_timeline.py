@@ -12,6 +12,7 @@ from sam3roto.core.project import Project
 from sam3roto.ui import view_state
 from sam3roto.ui.main_window import MainWindow
 from sam3roto.ui.timeline import (
+    CACHED,
     EMPTY,
     GAP,
     RULER_H,
@@ -146,3 +147,17 @@ def test_strips_follow_masks_and_prompts_and_the_view_is_restored(
     assert again.frame == 1004 and again.in_out() == (1002, 1006)
     assert again.timeline_panel.frame_box.value() == 1004
     again.close()
+
+
+def test_cache_line_marks_the_frames_with_a_proxy_on_disk(qapp: QApplication) -> None:
+    """Decision 0015 item 2: a green line along the bottom of the ruler."""
+    tl = Timeline()
+    tl.resize(1000, 80)  # 10 px per frame
+    tl.set_shot(1001, 1100)
+    cached = set(range(1001, 1011)) | {1050}
+    tl.set_cached(cached)
+    img = tl.grab().toImage()
+    y = RULER_H - 2
+    for f in range(1001, 1101):
+        x = round(tl.x_of(f) + 3)  # off the ruler's ticks and the playhead
+        assert img.pixelColor(x, y).name() == (CACHED if f in cached else "#2b2b2b"), f

@@ -221,7 +221,7 @@ CONTROLS: tuple[Control, ...] = (
     _c("PRF-G13", "proxy_ram_gb", "Viewer proxy RAM", "int", 4, "live", "machine", "shared", _S,
        "app",
        "Playback cache size.", lo=1, hi=64, unit="GB"),
-    _c("PRF-G14", "proxy_resolution", "Viewer proxy resolution", "choice", "full", "live",
+    _c("PRF-G14", "proxy_resolution", "Viewer proxy resolution", "choice", "half", "live",
        "machine", "shared", _S, "app",
        "Half fits four times as many frames in the proxy cache.",
        choices=("full", "half", "quarter")),

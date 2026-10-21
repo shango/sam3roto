@@ -26,7 +26,13 @@ from sam3roto.engine.chunking import OVERLAP, plan_windows
 from sam3roto.io import model_frames
 from sam3roto.io.model_frames import ModelFrames
 from sam3roto.io.model_input import ColorParams, transform_hash
-from sam3roto.io.sequence import scan
+from sam3roto.io.plate_cache import (
+    PROXY_DIVISOR,
+    PassJob,
+    PassProcess,
+    PassThread,
+    proxy_folder,
+)
 from sam3roto.perf.schema import control, for_mode, keys_for, unavailable
 from sam3roto.perf.snapshot import snapshot
 from sam3roto.rpc import protocol as P
@@ -87,11 +93,16 @@ class Engine:
         mask_threshold: float = 0.5,
         store_logits: bool = True,
         settings: Mapping[str, Any] | None = None,
+        frame_pass: str = "thread",
     ) -> None:
         """`settings` are `sam3roto.perf` values (PERFORMANCE 10); the explicit
-        arguments are the older way to set the same three and lose to `settings`."""
+        arguments are the older way to set the same three and lose to `settings`.
+        `frame_pass`: where the plate cache pass runs, "process" with SAM 3.1 (its load
+        must not wait for the Python lock) or "thread"."""
         self.adapter = adapter
         self.send = send
+        self.frame_pass = frame_pass
+        self._pass: PassProcess | PassThread | None = None
         base = {c.key: c.default for c in for_mode("roto") if c.key in ENGINE_KEYS}
         base |= {
             "chunk_len": chunk_len,
@@ -302,21 +313,26 @@ class Engine:
         th = transform_hash(
             plate.pattern, plate.first, plate.last, plate.rgb_source, params, proj.color.gain
         )
-        seq = scan(plate.pattern, allow_gaps=plate.hold_missing)
-        self.job = "build_frames"
-        mf = model_frames.build(
-            seq,
-            plate.rgb_source,
-            proj.color.gain,
-            proj.color.knee,
-            proj.color.long_edge,
-            folder / "cache" / "model_frames" / th,
+        model_dir = folder / "cache" / "model_frames" / th
+        job = PassJob(
+            pattern=plate.pattern,
+            first=plate.first,
+            last=plate.last,
+            rgb_source=plate.rgb_source,
             hold_missing=plate.hold_missing,
-            progress=lambda d, t: self.notify(
-                "progress", job="build_frames", frame=plate.first + d - 1, done=d, total=t, fps=0.0
-            ),
+            gain=proj.color.gain,
+            knee=proj.color.knee,
+            long_edge=proj.color.long_edge,
+            model_dir=str(model_dir),
+            proxy_dir=str(proxy_folder(folder, plate, PROXY_DIVISOR[p.proxy])) if p.proxy else None,
+            divisor=PROXY_DIVISOR[p.proxy or "full"],
+            start=p.frame,
+            lo=p.in_frame,
+            hi=p.out_frame,
         )
-        assert mf is not None
+        self.job = "build_frames"
+        mf = self._cache_plate(job)
+        self.job = None
         self.folder, self.project, self.mf = folder, proj, mf
         self.settings["long_edge"] = proj.color.long_edge  # what the frames really use
         self.store = MaskStore(folder / "masks.sqlite")
@@ -328,7 +344,60 @@ class Engine:
             "transform_hash": th,
         }
 
+    def _cache_plate(self, job: PassJob) -> ModelFrames:
+        """Decision 0015 item 2: one pass over the plate, in a child process, makes the model
+        frames and the viewer's proxies. Returns once every model frame exists; proxies still
+        being made are reported as `cached` from a thread until the pass ends or the session
+        closes."""
+        runner = PassProcess(job) if self.frame_pass == "process" else PassThread(job)
+        self._pass = runner
+        events = iter(runner)
+        total = job.last - job.first + 1
+        model_dir = Path(job.model_dir)
+        have = total if (model_dir / "meta.json").exists() else len(list(model_dir.glob("*.jpg")))
+
+        def forward(event: dict[str, Any]) -> bool:
+            """Notify one report; True once the model frames are complete."""
+            nonlocal have
+            if "error" in event:
+                raise RpcError("E_INTERNAL", f"could not cache the plate: {event['error']}")
+            if event.get("proxy"):
+                self.notify("cached", frame=event["frame"])
+            if event.get("model"):
+                have += 1
+                self.notify(
+                    "progress",
+                    job="build_frames",
+                    frame=event["frame"],
+                    done=have,
+                    total=total,
+                    fps=0.0,
+                )
+            return bool(event.get("model_ready"))
+
+        for event in events:
+            if forward(event):
+                break
+        else:
+            raise RpcError("E_INTERNAL", "the plate cache pass stopped before the model frames")
+
+        def rest() -> None:
+            try:
+                for event in events:
+                    forward(event)
+            except RpcError as e:  # proxies only: the session is open, the viewer reads EXRs
+                log.warning("viewer proxies: %s", e.message)
+
+        threading.Thread(target=rest, name="plate-cache-reports", daemon=True).start()
+        mf = ModelFrames.load(model_dir)
+        if mf is None:
+            raise RpcError("E_INTERNAL", f"model frames incomplete in {model_dir}")
+        return mf
+
     def session_close(self) -> dict[str, Any]:
+        if self._pass is not None:
+            self._pass.stop()
+            self._pass = None
         if self.session is not None:
             self.adapter.close()
         if self.store is not None:

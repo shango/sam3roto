@@ -98,9 +98,11 @@ def test_project_keeps_its_settings_on_another_machine() -> None:
     p = _project()
     p.performance["roto"].preset = "quality"
     here, there = MachineSettings(), MachineSettings()
+    here.presets["roto"] = "quality"
     there.presets["roto"] = "fast"
     a, b = effective("roto", p, here), effective("roto", p, there)
     assert a["chunk_len"] == b["chunk_len"] == 300  # project preset: quality
+    assert effective("roto", p, MachineSettings())["proxy_resolution"] == "half"  # balanced
     assert (a["proxy_resolution"], b["proxy_resolution"]) == ("full", "half")  # machine preset
 
 

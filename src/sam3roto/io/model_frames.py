@@ -7,18 +7,16 @@ so its presence means the cache is complete.
 
 import json
 import os
-from collections import deque
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
 
 from sam3roto.core.atomic import write_json_atomic
-from sam3roto.io.exr import read_rgb
-from sam3roto.io.model_input import JPEG_QUALITY, apply_lut, model_lut, model_scale
+from sam3roto.io.model_input import JPEG_QUALITY, apply_lut, model_scale
 from sam3roto.io.sequence import Sequence
 
 JPEG_PARAMS = [
@@ -50,6 +48,25 @@ class ModelFrames:
         return cls(folder=folder, **d)
 
 
+def model_size(width: int, height: int, long_edge: int) -> tuple[tuple[int, int], float]:
+    """Model frame (width, height) and the scale from plate px (PRD 6 step 5)."""
+    scale = model_scale(width, height, long_edge)
+    if scale < 1.0:
+        return (round(width * scale), round(height * scale)), scale
+    return (width, height), scale
+
+
+def encode(half: np.ndarray, lut: np.ndarray, size: tuple[int, int]) -> bytes:
+    """One model frame from a half plate frame: the PRD 6 table, the long-edge cap, JPEG."""
+    img = apply_lut(half, lut)
+    if (img.shape[1], img.shape[0]) != size:
+        img = cv2.resize(img, size, interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", cv2.cvtColor(img, cv2.COLOR_RGB2BGR), JPEG_PARAMS)
+    if not ok:
+        raise OSError("JPEG encode failed")
+    return buf.tobytes()
+
+
 def build(
     seq: Sequence,
     rgb_source: str,
@@ -62,52 +79,35 @@ def build(
     cancelled: Callable[[], bool] | None = None,
     workers: int = 4,
 ) -> ModelFrames | None:
-    """Write every model frame. Returns None if cancelled. Reuses a complete cache."""
-    done = ModelFrames.load(folder)
-    if done is not None:
-        return done
-    folder.mkdir(parents=True, exist_ok=True)
-    frames = list(range(seq.first, seq.last + 1))
-    lut = model_lut(gain, knee)
+    """Write every model frame, in this thread's pool (the app's engine runs the same pass
+    in a child process, with the viewer proxies: `plate_cache`). Returns None if cancelled.
+    Reuses a complete cache and resumes a partial one."""
+    from sam3roto.io.plate_cache import PassJob, run  # plate_cache imports this module
 
-    def one(i: int) -> tuple[float, int, int]:
-        rgb = read_rgb(seq.resolve(frames[i], hold_missing), rgb_source, "half")
-        h, w = rgb.shape[:2]
-        scale = model_scale(w, h, long_edge)
-        img = apply_lut(rgb, lut)
-        if scale < 1.0:
-            size = (round(w * scale), round(h * scale))
-            img = cv2.resize(img, size, interpolation=cv2.INTER_AREA)
-        ok, buf = cv2.imencode(".jpg", cv2.cvtColor(img, cv2.COLOR_RGB2BGR), JPEG_PARAMS)
-        if not ok:
-            raise OSError(f"JPEG encode failed for frame {frames[i]}")
-        (folder / f"{i:05d}.jpg").write_bytes(buf.tobytes())
-        return scale, img.shape[1], img.shape[0]
+    total = seq.last - seq.first + 1
+    done = 0
 
-    results: list[tuple[float, int, int]] = []
-    # Bounded window of in-flight frames so cancel stays responsive.
-    with ThreadPoolExecutor(workers) as pool:
-        pending: deque[Future[tuple[float, int, int]]] = deque()
-        nxt = 0
-        while len(results) < len(frames):
-            while nxt < len(frames) and len(pending) < workers * 2:
-                pending.append(pool.submit(one, nxt))
-                nxt += 1
-            results.append(pending.popleft().result())
+    def report(event: dict[str, Any]) -> None:
+        nonlocal done
+        if event.get("model"):
+            done += 1
             if progress:
-                progress(len(results), len(frames))
-            if cancelled and cancelled():
-                for fut in pending:
-                    fut.cancel()
-                return None
-    sizes = {r[1:] for r in results}
-    if len(sizes) != 1:
-        raise ValueError(f"plate frames differ in size: {sorted(sizes)}")
-    scale, width, height = results[0]
-    mf = ModelFrames(folder, seq.first, len(frames), scale, width, height)
-    meta = {k: v for k, v in asdict(mf).items() if k != "folder"}
-    write_json_atomic(folder / "meta.json", meta)
-    return mf
+                progress(done, total)
+
+    job = PassJob(
+        pattern=seq.pattern,
+        first=seq.first,
+        last=seq.last,
+        rgb_source=rgb_source,
+        hold_missing=hold_missing,
+        gain=gain,
+        knee=knee,
+        long_edge=long_edge,
+        model_dir=str(folder),
+        workers=workers,
+    )
+    run(job, report, stop=cancelled or (lambda: False))
+    return ModelFrames.load(folder)
 
 
 def window(mf: ModelFrames, lo: int, hi: int) -> Path:
