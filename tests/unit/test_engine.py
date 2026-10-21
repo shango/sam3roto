@@ -134,8 +134,9 @@ def test_prompts_work_while_the_model_frames_are_made(shot_dir: Path, project: P
     assert eng.frames is not None and not eng.frames.ready()
     assert _click(eng, 1005)["version"] == 1
     assert eng.partial and eng.session is not None and eng.session[1] < LAST
+    assert eng.session[0] < eng.session[1]  # never one frame: SAM 3.1 needs two (0017)
     _click(eng, 1028, "obj_0002")  # ahead of the pass
-    assert _built(rec).index(1028) < 6, _built(rec)  # in order it is the 28th
+    assert _built(rec).index(1028) < 10, _built(rec)  # in order it is the 28th
     _propagate(eng, start=1005, direction="both", objs=["obj_0001"])
     assert rec.of("job_done")[-1]["status"] == "ok"
     assert eng.frames.ready() and not eng.partial

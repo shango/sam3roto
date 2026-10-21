@@ -241,9 +241,14 @@ class Engine:
         lo = max(first, hi - self.chunk_len + 1)
         want = (lo, hi)
         assert self.frames is not None
-        if not self.frames.ready(frame) and self._pass is not None:
-            self._pass.prioritize(frame)
-        self.frames.wait(frame)
+        need = [frame]
+        if hi > lo:  # a one-frame session gives no own-memory mask (decision 0017)
+            need.append(frame + 1 if frame < hi else frame - 1)
+        for f in need:
+            if not self.frames.ready(f) and self._pass is not None:
+                self._pass.prioritize(f)
+        for f in need:
+            self.frames.wait(f)
         if not self.frames.ready():
             lo, hi = self.frames.around(frame, lo, hi)
         self._ensure_session(lo, hi)

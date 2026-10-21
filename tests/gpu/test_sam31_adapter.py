@@ -362,6 +362,15 @@ def test_prompt_mask_is_tracked_from_its_own_memory(adapter, mf: ModelFrames, mo
     assert fix.seeded and not steps
 
 
+def test_a_one_frame_session_keeps_the_click_output(adapter, mf: ModelFrames) -> None:
+    """Decision 0017: in a one-frame session the own-memory step reports no object (logits
+    all -1024, measured in session 21), so the click output stays."""
+    adapter.open(_folder(mf, 0, 1), 1)
+    r = adapter.add_points(0, "person", PERSON, [1, 1, 1])
+    adapter.close()
+    assert r.mask.sum() > 100_000 and _logits_agree(r) > 0.97
+
+
 def test_occluder_split_seed_covers_both_pieces(adapter, mf: ModelFrames) -> None:
     """Decision 0006 item 2: a mask cut in two by an occluder seeds both pieces."""
     adapter.open(_folder(mf, 0, 10), 10)

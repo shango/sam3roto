@@ -574,7 +574,10 @@ class Sam31Adapter:
         """`obj`'s logits on `frame` tracked from that frame's own memory alone (decision
         0017): one tracker step, nothing stored. After a click upstream has encoded the
         frame's output into memory (`propagate_in_video_preflight` in
-        `add_sam2_new_points`). None if that output is not a conditioning one."""
+        `add_sam2_new_points`). None if that output is not a conditioning one, or in a
+        one-frame session, where the step reports no object (measured: logits all -1024)."""
+        if self.n < 2:
+            return None
         model = self.predictor.model
         up = self._up[obj]
         states = model._get_sam2_inference_states_by_obj_ids(self._state(), [up])
