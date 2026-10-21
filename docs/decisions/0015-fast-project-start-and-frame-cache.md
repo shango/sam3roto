@@ -1,0 +1,73 @@
+# 0015: Fast project start and a one-pass frame cache
+
+Date: 2026-10-21 (session 19). Status: **proposed**, waiting for the owner.
+
+## Problem
+
+The owner, during the M2 exit test on the GPU box (2026-10-21):
+
+- "a very long pause creating the project, waiting for the dialogue box to go away and the image to appear in the interface"
+- "after I click the image, I should see immediate feedback. The overlay should start asap."
+- "When the image loads and there is a caching that happens, can you have the system create a lower res version that will cache quickly, playback quickly and do the cache asap. Maybe we use ffmpeg [...] Then, the files cache for playback and for the model to see. Please investigate the flow used in 3DEqualizer."
+
+## What happens today (measured)
+
+The owner's project `plates/new.s3r` (ELOT0191, 240 UHD half-float DWAA frames), from its engine log and file times:
+
+| Time | What happened |
+| --- | --- |
+| ? to 09:44:17.6 | Create pressed; the dialog reads 24 sample frames for the exposure (PRD 6 step 2), one at a time |
+| 09:44:19.6 to 09:44:47.7 | `session.open` builds all 240 model frames (28 s); clicks are refused until it ends |
+| 09:44:19 to 09:45:13.6 | SAM 3.1 loads at the same time: 54 s, about twice its 24 s alone (the GPU test: 24.7 s), because the frame build in the same engine process holds Python's lock while torch and sam3 import |
+| 09:44:52 | The owner's first click; its marker shows at once |
+| 09:45:15 | First mask, **about 23 s after the click** |
+
+Each stage on this box (8 vCPU, `plates/ELOT0191_pl01_raw_4K_v01`, scratch scripts `time_stages.py` and `ingest_proto.py`, kept in `plates/m2/s19/scripts/`):
+
+| Stage, one UHD frame unless noted | Time |
+| --- | --- |
+| Read the EXR as float / as half (OpenEXR already uses 8 threads per frame) | 353 / 206 ms |
+| OCIO display transform at UHD (what the viewer does for every frame) | 485 ms |
+| Viewer frame today: read + OCIO at UHD | about 840 ms |
+| Model frame: LUT at UHD, resize to 2048, JPEG q95 | 111 + 12 + 11 ms |
+| JPEG decode at 2048 | 17 ms |
+| Exposure at Create: read 24 frames one at a time, then the P99 over 200 M pixels | 8.7 s + 8.7 s |
+| The same 24 reads on 4 / 8 threads | 3.2 / 2.7 s |
+
+Prototype of one pass per EXR that writes both the model frame and a 1920x1080 viewer proxy:
+
+- The OCIO display transform baked into a 65,536-entry table (one entry per half-float value) gives **exactly** OCIO's result: 0 pixels differ on a real frame. 111 ms at UHD instead of 485 ms.
+- First frame alone (model frame and proxy): **0.77 s**.
+- Whole shot: **35 s** on 8 threads (6.9 frames/s); 4 threads 63 s; processes no faster than threads (36 s with 8), so decoding the EXRs is the limit on this box, not Python.
+- Proxy JPEG: 0.36 MB, decodes in 12 ms (about 80 frames/s on one thread).
+
+## Proposal
+
+1. **Exposure at Create, 17 s to about 3 s, same gain to the bit.** Read the 24 sample frames in parallel as half (half to float is exact, the plate is half), compute each frame's luminance as it arrives, and find the 99th percentile by selection instead of sorting 200 M values. The dialog shows "Measuring exposure: frame 7 of 24". Tested against today's `compute_gain` on the real plate and random data.
+2. **One pass over the plate makes both caches** (PRD 8 already lists `cache/viewer/` for display proxies). Each EXR is read once, as half:
+   - the model frame, exactly as today (same LUT, resize and JPEG q95, so the model input and `transform_hash` do not change);
+   - a viewer proxy: the baked OCIO table, resized to the proxy size (PRF-G14), JPEG q95 4:4:4 like the model frames, in `cache/viewer/<display_hash>/`.
+
+   Order: the frame on screen first, then in to out, then the rest. It runs in its own process at below-normal priority, so the UI (NFR-01) and the model load keep their CPU and Python lock. The timeline shows a cache line (frames cached so far), as Nuke and 3DEqualizer do. The viewer reads a proxy from disk when it exists (12 ms instead of 840 ms) and falls back to the EXR. When playback stops and the zoom needs more pixels than the proxy has, the full-resolution frame replaces it, so the artist still checks edges on the real plate.
+3. **No ffmpeg.** It is not installed here; adding it needs the owner's approval and a license check (common Windows builds are GPL); it would decode the same DWAA data, and decoding is the limit, which OpenEXR already spreads over all 8 cores; and the colour transforms would have to be rebuilt as ffmpeg filters while the model input must stay bit-identical. Not measured.
+4. **SAM 3.1 starts loading when the app starts**, not when a project opens: the engine is spawned at launch with the machine settings, and the project's settings follow through `engine.configure` (PRD 7). The 24 s load then overlaps the New project dialog and the cache pass, without the cache pass competing for the engine's Python lock.
+5. **Feedback at the click.** The marker already draws at once. Add a busy ring at the click until its mask arrives, and while SAM 3.1 is still loading the guide line says the click is queued and about how long the load has left. Once loaded, a click's mask comes back in about 0.07 s (GPU test).
+6. **Later, not in this step:** clicks before the whole cache is built (the engine opens its session as soon as the frames around the current frame exist). This changes the engine's windows (decision 0006), so it waits until the steps above are measured end to end.
+
+Expected, from the measured pieces (not yet measured end to end): Create to the first image about 4 s (was 17 s plus loading); SAM 3.1 ready and the cache complete about 35 to 40 s after Create; a click then gets its mask in well under a second. Today the first mask came about 75 s after Create plus the 17 s exposure read.
+
+## 3DEqualizer
+
+The owner asked how 3DEqualizer does it. Its R7/R8 manual ships with the app and is not online, so these facts come from SDV's tech spec, devblog changelogs and the R8.1 Python reference, plus the older 3D-Equalizer V3 manual for lineage. Items marked "not confirmed" could not be checked.
+
+- **Float footage becomes 8-bit once, per camera** (black and white points, gamma, softclip), baked into its buffers; display controls (gamma, curves) are applied live on top. R8.1 Python: `setCamera8BitColorBlackWhite`, `Gamma`, `Softclip` (https://www.3dequalizer.com/user_daten/sections/tech_docs/txt/py_doc_r8.1.txt). Our model input transform (PRD 6) is the same idea, and item 2's baked display table does the same for the viewer. No OCIO found in 3DE.
+- **Buffer compression files:** footage compressed about 10:1 or more (lossy; V3 decodes 8x8-pixel blocks, so a JPEG-like codec, our inference), decompressed on several threads at up to 60 frames/s at 2K, saved to disk (sequence folder, project folder or a custom folder) and read back at up to 100 frames/s (https://www.3dequalizer.com/?site=start&item=tech_spec, https://www.3dequalizer.com/?site=devblog&id=120412_02). Made by hand after import (Playback menu in a 2015 tutorial; R7/R8 menu not confirmed), also by a multithreaded command-line tool, `makeBCFile` (https://www.3dequalizer.com/?site=devblog&id=141017_01). Item 2 is this, made automatically in the background instead of by hand, and kept in the project cache (PRF-G09 can put it on a fast drive).
+- **Proxies** are image sequences the artist supplies per camera (`setCameraProxyFootage`); no sign that 3DE makes them. We make ours.
+- **Filling the cache** (V3; 3DE4 not confirmed): "Fill Imagebuffers" loads from the first frame and can be interrupted; frames not loaded yet show black while scrubbing; a low-resolution preview shows while the slider is dragged; when zoomed in, only the visible part is decompressed (https://www.3dequalizer.com/?site=devblog&id=090731_01).
+
+What we take from it: bake the 8-bit conversion once, keep compressed 8-bit frames on disk, never make the cache a gate before the first frame shows, and let it be interrupted. What we do differently: the cache is built automatically, the frame on screen first; and decoding only the visible region is not needed at 1920 (a whole proxy decodes in 12 ms). JPEG can also decode at 1/2, 1/4 or 1/8 size almost for free, which could serve fast scrubbing later if needed.
+
+## Questions for the owner
+
+1. Build items 1 to 5 as proposed, in that order, each committed green?
+2. Viewer proxy size: half (1920 on a UHD plate, 0.36 MB a frame) by default (PRF-G14's default is full today; the presets already use half), with full and quarter still offered?
