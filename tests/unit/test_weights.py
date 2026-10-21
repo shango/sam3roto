@@ -53,8 +53,11 @@ def test_hash_is_cached_by_size_and_mtime(
 
 def test_a_changed_file_fails(app_dir: Path, fake_weights: Path) -> None:
     assert W.verify(fake_weights).ok
+    st = fake_weights.stat()
     with fake_weights.open("r+b") as f:  # same size, new mtime: never trusted from the cache
         f.write(b"x")
+    # Windows stamps a write from a clock that ticks every 15.6 ms: make the mtime new.
+    os.utime(fake_weights, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
     state = W.verify(fake_weights)
     assert state.present and not state.ok
 
