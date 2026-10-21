@@ -2,14 +2,24 @@
 
 import copy
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from sam3roto.core.atomic import write_json_atomic
-from sam3roto.core.migrations import migrate
-from sam3roto.core.project import SCHEMA_VERSION, PlateInfo, Project, ReconScale
+from sam3roto.core.migrations import MIGRATIONS, migrate
+from sam3roto.core.project import (
+    SCHEMA_VERSION,
+    PlateInfo,
+    Project,
+    ReconScale,
+    convert_layout,
+    is_project,
+    project_file,
+    project_folder,
+)
 from sam3roto.core.prompts import PromptLog
 
 
@@ -103,28 +113,30 @@ def _fixture(name: str) -> dict[str, Any]:
 def test_migrate_v1_fixture_to_v2_golden() -> None:
     """PRD 8 versioning rules, PRD_3D 8: migration 1 to 2 against fixed files."""
     v1 = _fixture("project_v1")
-    v2 = migrate(copy.deepcopy(v1))
-    assert v2 == _fixture("project_v2")
+    assert MIGRATIONS[1](copy.deepcopy(v1)) == _fixture("project_v2")
+    assert migrate(copy.deepcopy(v1)) == _v3()  # on through every later step
     assert v1 == _fixture("project_v1")  # the input is not modified
 
 
-def test_v1_project_opens_and_saves_as_v2(tmp_path: Path) -> None:
-    """FR-PRJ-04: a schema 1 project opens in this app and is saved as schema 2."""
+def test_v1_project_opens_and_saves_as_v3(tmp_path: Path) -> None:
+    """FR-PRJ-04: a schema 1 project opens in this app and is saved as schema 3, in its
+    `.s3r` file (decision 0016)."""
     p = Project.load(FIXTURES / "project_v1")
-    assert p.schema_version == SCHEMA_VERSION == 2
+    assert p.schema_version == SCHEMA_VERSION == 3
     assert (p.mode, p.plate.kind, p.plate.source_colorspace) == ("roto", "exr_sequence", "lin_srgb")
     assert p.performance["roto"].preset == "balanced" and p.reconstructions == []
     assert p.object("obj_0001").rekey_frames == [1060]
-    p.save(tmp_path)
-    saved = json.loads((tmp_path / "project.json").read_text(encoding="utf-8"))
-    golden = _fixture("project_v2")
+    p.save(tmp_path / "sh")
+    saved = json.loads((tmp_path / "sh" / "sh.s3r").read_text(encoding="utf-8"))
+    golden = _v3()
     assert saved == golden
     assert list(saved) == list(golden) and list(saved["plate"]) == list(golden["plate"])
     assert "colorspace" not in saved["plate"]
 
 
-def test_v2_fixture_loads_unchanged() -> None:
-    assert Project.load(FIXTURES / "project_v2").to_dict() == _fixture("project_v2")
+def test_v2_fixture_loads_as_v3_and_v3_unchanged() -> None:
+    assert Project.load(FIXTURES / "project_v2").to_dict() == _v3()
+    assert Project.load(FIXTURES / "project_v3").to_dict() == _v3()
 
 
 def test_roundtrip_mode_performance_reconstructions(tmp_path: Path) -> None:
@@ -181,4 +193,59 @@ def test_invalid_v2_values_refused(tmp_path: Path, path: tuple[str, ...], value:
     target[path[-1]] = value
     (tmp_path / "project.json").write_text(json.dumps(d), encoding="utf-8")
     with pytest.raises(ValueError):
+        Project.load(tmp_path)
+
+
+def _v3() -> dict[str, Any]:
+    return json.loads((FIXTURES / "project_v3" / "project_v3.s3r").read_text(encoding="utf-8"))
+
+
+def test_migrate_v2_fixture_to_v3_golden() -> None:
+    """Decision 0016: schema 3 moves the project file to `<name>.s3r`; its content is the
+    same."""
+    v2 = _fixture("project_v2")
+    assert migrate(copy.deepcopy(v2)) == _v3()
+    assert v2 == _fixture("project_v2")
+
+
+def test_a_project_is_a_folder_holding_its_s3r_file(tmp_path: Path) -> None:
+    """Decision 0016: `sh010/sh010.s3r`; the folder or the file opens it."""
+    p = _project()
+    folder = tmp_path / "sh010"
+    p.save(folder)
+    assert [x.name for x in folder.iterdir()] == ["sh010.s3r"]
+    assert project_file(folder) == folder / "sh010.s3r"
+    assert project_folder(folder / "sh010.s3r") == folder and project_folder(folder) == folder
+    assert Project.load(folder / "sh010.s3r").to_dict() == Project.load(folder).to_dict()
+    saved = json.loads((folder / "sh010.s3r").read_text(encoding="utf-8"))
+    assert saved["schema_version"] == SCHEMA_VERSION == 3
+    named = tmp_path / "x.s3r"  # a folder named like a project file keeps the name inside
+    p.save(named)
+    assert (named / "x.s3r").is_file()
+    moved = folder.rename(tmp_path / "shot")  # the artist renamed the folder
+    assert project_file(moved) == moved / "sh010.s3r"
+    p.save(moved)
+    assert [x.name for x in moved.iterdir()] == ["sh010.s3r"]
+
+
+def test_a_project_from_before_converts_in_place(tmp_path: Path) -> None:
+    """Decision 0016: `project.json` becomes `<folder name>.s3r` in the same folder, which
+    keeps its name; written before `project.json` is removed."""
+    folder = tmp_path / "ELOT0191.s3r"
+    shutil.copytree(FIXTURES / "project_v2", folder)
+    assert is_project(folder) and Project.load(folder).schema_version == 3
+    assert convert_layout(folder)
+    assert [x.name for x in folder.iterdir()] == ["ELOT0191.s3r"]
+    assert json.loads((folder / "ELOT0191.s3r").read_text(encoding="utf-8")) == _v3()
+    assert not convert_layout(folder)  # nothing left to do
+    assert project_folder(FIXTURES / "project_v1" / "project.json") == FIXTURES / "project_v1"
+
+
+def test_a_folder_that_is_not_one_project(tmp_path: Path) -> None:
+    assert not is_project(tmp_path)
+    with pytest.raises(FileNotFoundError, match="not a SAM 3 Roto project"):
+        Project.load(tmp_path)
+    _project().save(tmp_path)
+    (tmp_path / "copy.s3r").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="several project files"):
         Project.load(tmp_path)

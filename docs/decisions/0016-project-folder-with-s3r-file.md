@@ -1,6 +1,6 @@
 # 0016: A project folder with an `.s3r` project file
 
-Date: 2026-10-21 (session 19). Status: **proposed**, waiting for the owner.
+Date: 2026-10-21 (session 19). Status: **accepted by the owner 2026-10-21** with the recommended defaults ("old projects converted in place, folder name kept"). Built in session 19 (see "As built").
 
 ## Problem
 
@@ -29,3 +29,10 @@ PRD 8 (layout), 11 (File menu), 12 (lock), 14 (fixtures) and CLAUDE.md "Storage"
 
 1. Layout and naming as above (folder and file share the project name)?
 2. Old projects converted in place on open, folder name kept?
+
+## As built (session 19)
+
+- `core.project`: `SCHEMA_VERSION` 3, `project_file(folder)` (the one `.s3r` file in the folder, else `<folder name>.s3r`, a trailing `.s3r` dropped from the folder name; several are refused), `project_folder(path)` (a file stands for its folder), `is_project`, `convert_layout`. `Project.save` writes the `.s3r` file and removes a leftover `project.json`; `Project.load` takes the folder or the file and reads `project.json` for a project from before. Migration 2 to 3 changes only the version; golden fixture `tests/fixtures/project_v3/project_v3.s3r`.
+- App: File > Open picks a `.s3r` file (or a `project.json`); opening converts a project from before after taking its lock, and the guide line says to open the `.s3r` file next time; the title shows the file's name. New project has Location and Name (default the shot's name, or `<shot>_roto` when a folder of that name is already there, as with a plate folder named after the shot) and shows the path it creates; names with `\ / : * ? " < > |` are refused. Open recent still lists folders (`recent_projects.json` version 1 unchanged).
+- CLI: `new PATTERN FOLDER` makes the folder and `<folder name>.s3r`; `segment` and `export` take the folder or the file. The engine's `session.open` takes either.
+- Not done: the installer's `.s3r` file association (M7).

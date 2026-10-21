@@ -146,7 +146,7 @@ Every FR has an ID that tests and commits reference (`FR-SEG-03`). "Must" ships 
 | ID | Requirement | Acceptance | Priority |
 | --- | --- | --- | --- |
 | FR-PRJ-01 | Create a project from an EXR sequence path pattern (`plate.####.exr` or `%04d`) | Detects frame range and gaps; refuses with a clear message on gaps unless "hold missing frames" is ticked | Must |
-| FR-PRJ-02 | Read plate metadata: resolution, data window, display window, pixel aspect, channels, parts | Values shown in Shot Info; stored in `project.json` | Must |
+| FR-PRJ-02 | Read plate metadata: resolution, data window, display window, pixel aspect, channels, parts | Values shown in Shot Info; stored in the project file | Must |
 | FR-PRJ-03 | Choose RGB source when the EXR has several layers or parts | Dropdown of layer names; default `R,G,B` of first part | Must |
 | FR-PRJ-04 | Save, autosave, reopen, and recover projects | Autosave every 60 s and after each operation; reopen restores objects, prompts, masks, view | Must |
 | FR-PRJ-05 | Relink a moved plate path | Prompt on open if the plate is missing | Should |
@@ -234,7 +234,7 @@ Y = 0.2126R + 0.7152G + 0.0722B
 g = \operatorname{clamp}\left(\frac{w}{P_{99}(Y)},\ 2^{-8},\ 2^{8}\right) \cdot 2^{ev}
 ```
 
-Defaults: w = 0.9, ev = 0 (artist offset). Every channel is multiplied by g. The value of g is stored in `project.json` and only recomputed when the artist asks.
+Defaults: w = 0.9, ev = 0 (artist offset). Every channel is multiplied by g. The value of g is stored in the project file and only recomputed when the artist asks.
 
 **Step 3: highlight rolloff.** Per channel, values above the knee k compress smoothly toward 1:
 
@@ -256,7 +256,7 @@ Then `uint8 = round(clamp(V, 0, 1) * 255)`.
 
 | Parameter | Default | Range | Stored in |
 | --- | --- | --- | --- |
-| Exposure target w | 0.9 | 0.5 to 1.0 | `project.json` color block |
+| Exposure target w | 0.9 | 0.5 to 1.0 | project file color block |
 | Exposure offset ev | 0 | -4 to +4 | same |
 | Rolloff knee k | 0.8 | 0.5 to 0.95 | same |
 | Long-edge cap | 2048 px | 1024 to plate size | same; set when the project is created, fixed after (decision 0013 item 5) |
@@ -347,11 +347,11 @@ class SamAdapter(Protocol):
 
 ## 8. Project and mask storage
 
-A project is one self-contained folder. Small human-readable state lives in JSON; masks live in SQLite for atomic, crash-safe writes from the engine while the UI reads.
+A project is one self-contained folder holding its project file, `<name>.s3r` (decision 0016, schema 3): the inventory and setup of the project, in JSON. New project makes the folder and the file; the artist reopens the project by picking the `.s3r` file (File > Open, Open recent, or on the command line). Small human-readable state lives in JSON; masks live in SQLite for atomic, crash-safe writes from the engine while the UI reads.
 
 ```
-shot_name.s3r/
-  project.json          schema_version, plate, color, objects, layer order, spline settings
+shot_name/
+  shot_name.s3r         project file: schema_version, plate, color, objects, layer order, spline settings
   prompts.jsonl         append-only prompt log (replayable)
   masks.sqlite          per-object per-frame masks, versioned (WAL mode)
   splines/<obj>.json    solved splines per object (internal format, pre-export)
@@ -363,7 +363,7 @@ shot_name.s3r/
   logs/
 ```
 
-**`project.json` (abridged example)**
+**`shot_name.s3r` (abridged example)**
 
 ```json
 {
@@ -421,11 +421,13 @@ The current mask for (obj, frame) is the highest version not written by an undon
 
 **Logits (decision 0007).** Stored as SAM 3.1 makes them (288x288 float16 covering the whole frame, about 6 times smaller than 1/4 resolution of a UHD plate, same information) and upsampled on read exactly as SAM 3.1 does (bilinear, half-pixel centres). Blob layout (`sam3roto.store.logits`, version byte 1): zstd of magic `S3LG`, version, height and width (uint16), then float16 values in row order. The PRF-R09 threshold and export coverage (PRD 10.1 a) read them.
 
+**Schema version 3 (decision 0016).** The project file moves from `project.json` to `<name>.s3r` in the project folder; its content is unchanged (migration 2 to 3, fixture `tests/fixtures/project_v3/project_v3.s3r`). A project from before opens as it is and is converted in place when the app opens it: `<folder name>.s3r` is written (a folder named `X.s3r`, as projects were named before, gets `X.s3r` inside) before `project.json` is removed; the folder keeps its name. Several `.s3r` files in one folder are refused.
+
 **Schema version 2 (v1.1).** `project.json` gains `mode`, `plate.kind`, `plate.source_colorspace`, a `performance` block (preset and overrides per mode, PERFORMANCE 2) and `reconstructions` (PRD_3D 8). Migration 1 to 2 with a fixture, per the rules below (`tests/fixtures/project_v1/` migrates to exactly `tests/fixtures/project_v2/`). Schema 1's `plate.colorspace` was never read; its value moves to `plate.source_colorspace`.
 
 **Versioning rules**
 
-- `schema_version` bumps on any breaking change to `project.json`, `prompts.jsonl`, or the SQLite schema, with a migration in `sam3roto.core.migrations`.
+- `schema_version` bumps on any breaking change to the project file, `prompts.jsonl`, or the SQLite schema, with a migration in `sam3roto.core.migrations`.
 - All JSON writes are atomic: write to `*.tmp`, `fsync`, then `os.replace`.
 - Plate paths are stored as given; a relink map handles moved plates (FR-PRJ-05).
 
@@ -601,7 +603,7 @@ One main window, dark theme, laid out like a compositing app so Nuke and Silhoue
 
 **Undo model (decision 0012).** A `QUndoStack` per open project, in memory only (closing the project clears it), limit 100 steps, holds commands for prompts, layer operations, settings, and propagation jobs (a cancelled job too: the frames it finished are one step). Undoing a prompt appends a `remove` line to the prompt log and hides the mask version it wrote, so the version before it shows again (`job.undo`); redoing it appends the same prompt again as a new line and shows the version again (`job.redo`). Undoing a propagation hides the mask versions that job wrote; redo is instant. Hidden versions are deleted once they can no longer be redone (`job.discard`). Undo and redo wait while a job runs (cancel it first). Undo never deletes files on disk outside `masks.sqlite` versions.
 
-**Menus.** File: New project, Open project, Open recent (the last 10 projects opened on this machine, kept in `%LOCALAPPDATA%\SAM3Roto\recent_projects.json`; a project that is gone can be taken off the list; owner, 2026-10-21; FR-PRJ-04), Quit. Edit: Undo, Redo, Deselect object. Track: the three directions, Cancel job. View: model view, overlays, guide, fit, frames, in/out. Help: Preflight check, Weights setup.
+**Menus.** File: New project (a location and a name, default the shot's name; it makes `<location>/<name>/<name>.s3r`, decision 0016), Open project (the `.s3r` file), Open recent (the last 10 projects opened on this machine, kept in `%LOCALAPPDATA%\SAM3Roto\recent_projects.json`; a project that is gone can be taken off the list; owner, 2026-10-21; FR-PRJ-04), Quit. Edit: Undo, Redo, Deselect object. Track: the three directions, Cancel job. View: model view, overlays, guide, fit, frames, in/out. Help: Preflight check, Weights setup.
 
 **Dialogs.** New project (plate pattern, range preview, RGB source), Weights setup (decision 0014: three steps; 1. get the file: the Hugging Face page opens in the browser, an account and Meta's approval are needed; 2. put it in place: Choose file copies it in with progress, cancel and the hash checked, Install from Downloads when it is there, or Open folder to move it in by hand; 3. the file is checked as soon as the dialog is active again, then Next; no download in the app, which stays offline), Export (type, range, objects, coverage source, naming template, destination), Preferences (machine paths: cache root, compile cache; everything performance-related lives in the Performance tab, PERFORMANCE 11).
 

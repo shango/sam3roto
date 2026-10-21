@@ -1,4 +1,9 @@
-"""Project model and `project.json` (PRD 8; schema 2 additions: PRD_3D 8, PERFORMANCE 2)."""
+"""Project model and its project file (PRD 8; schema 2 additions: PRD_3D 8, PERFORMANCE 2).
+
+A project is a folder holding its project file, `<name>.s3r` (JSON), beside `prompts.jsonl`,
+`masks.sqlite` and the caches (decision 0016, schema 3). Projects from before keep the same
+JSON in `project.json`; they open as they are and are converted in place (`convert_layout`).
+"""
 
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -7,8 +12,9 @@ from typing import Any
 from sam3roto import __version__
 from sam3roto.core.atomic import write_json_atomic
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 PROJECT_EXT = ".s3r"
+OLD_FILE = "project.json"  # the project file of schema 1 and 2 projects
 
 # Colour-vision-deficiency friendly overlay palette (PRD 12, Accessibility). Okabe-Ito.
 PALETTE = ("#E69F00", "#56B4E9", "#009E73", "#F0E442", "#0072B2", "#D55E00", "#CC79A7")
@@ -226,11 +232,61 @@ class Project:
         )
 
     def save(self, folder: Path) -> None:
+        """Write the project file; a `project.json` left from before goes once the `.s3r`
+        file is written (decision 0016)."""
         folder.mkdir(parents=True, exist_ok=True)
-        write_json_atomic(folder / "project.json", self.to_dict())
+        write_json_atomic(project_file(folder), self.to_dict())
+        (folder / OLD_FILE).unlink(missing_ok=True)
 
     @classmethod
-    def load(cls, folder: Path) -> "Project":
+    def load(cls, path: Path) -> "Project":
+        """From the project folder or its `.s3r` file."""
         import json
 
-        return cls.from_dict(json.loads((folder / "project.json").read_text(encoding="utf-8")))
+        folder = project_folder(path)
+        f = project_file(folder)
+        if not f.is_file() and (folder / OLD_FILE).is_file():
+            f = folder / OLD_FILE
+        if not f.is_file():
+            raise FileNotFoundError(
+                f"{folder} is not a SAM 3 Roto project: it has no {PROJECT_EXT} file"
+            )
+        return cls.from_dict(json.loads(f.read_text(encoding="utf-8")))
+
+
+def project_folder(path: Path) -> Path:
+    """The project folder for a path the artist gave: the `.s3r` file (or an old
+    `project.json`) stands for its folder."""
+    return path.parent if path.is_file() else path
+
+
+def project_file(folder: Path) -> Path:
+    """The folder's project file (decision 0016): the one `.s3r` file in it, else
+    `<folder name>.s3r` for a new one (a folder named `X.s3r`, as projects were before,
+    keeps `X.s3r` inside). Several `.s3r` files in one folder are refused."""
+    found = sorted(p for p in folder.glob(f"*{PROJECT_EXT}") if p.is_file())
+    if len(found) > 1:
+        names = ", ".join(p.name for p in found)
+        raise ValueError(f"{folder} holds several project files ({names}): keep one")
+    if found:
+        return found[0]
+    name = folder.name
+    stem = name[: -len(PROJECT_EXT)] if name.lower().endswith(PROJECT_EXT) else name
+    return folder / f"{stem}{PROJECT_EXT}"
+
+
+def is_project(folder: Path) -> bool:
+    try:
+        return project_file(folder).is_file() or (folder / OLD_FILE).is_file()
+    except ValueError:  # several project files: still a project, opening it says why
+        return True
+
+
+def convert_layout(folder: Path) -> bool:
+    """Decision 0016: a project from before (`project.json` in its folder) gets its `.s3r`
+    file in place, written before `project.json` is removed; the folder keeps its name.
+    True if it was converted."""
+    if not (folder / OLD_FILE).is_file():
+        return False
+    Project.load(folder).save(folder)
+    return True

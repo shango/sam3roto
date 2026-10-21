@@ -55,7 +55,16 @@ from PySide6.QtWidgets import (
 
 from sam3roto.core.lock import ProjectLock, ProjectLocked
 from sam3roto.core.paths import app_data_dir
-from sam3roto.core.project import PROJECT_EXT, ObjectInfo, Project
+from sam3roto.core.project import (
+    OLD_FILE,
+    PROJECT_EXT,
+    ObjectInfo,
+    Project,
+    convert_layout,
+    is_project,
+    project_file,
+    project_folder,
+)
 from sam3roto.core.prompts import PromptKind, PromptLog
 from sam3roto.io.frame_cache import FrameCache
 from sam3roto.io.model_frames import ModelFrames
@@ -495,9 +504,13 @@ class MainWindow(QMainWindow):
         return dlg
 
     def _ask_open(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, f"Open project ({PROJECT_EXT} folder)")
-        if folder:
-            self.open_project(Path(folder))
+        """File > Open: the project's `.s3r` file (decision 0016); a project from before
+        is picked by its `project.json`."""
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open project", "", f"SAM 3 Roto project (*{PROJECT_EXT} {OLD_FILE})"
+        )
+        if path:
+            self.open_project(Path(path))
 
     def _fill_recent(self) -> None:
         """File > Open recent (FR-PRJ-04): the projects opened on this machine, most recent
@@ -539,7 +552,7 @@ class MainWindow(QMainWindow):
                 lambda: self._forget_recent(folder),
             )
 
-        self._work.run(lambda: (folder / "project.json").is_file(), checked)
+        self._work.run(lambda: is_project(folder), checked)
 
     def _forget_recent(self, folder: Path) -> None:
         self._recent = recent.remove(folder)
@@ -560,13 +573,15 @@ class MainWindow(QMainWindow):
         self.last_message = text
         self.statusBar().showMessage(text, ms)
 
-    def open_project(self, folder: Path) -> None:
-        """Load the project, start the engine if needed and open its session."""
-        if not (folder / "project.json").is_file():  # before the lock: nothing is touched
+    def open_project(self, path: Path) -> None:
+        """Load the project (its `.s3r` file or folder; one from before decision 0016 is
+        converted in place), start the engine if needed and open its session."""
+        folder = project_folder(path)
+        if not is_project(folder):  # before the lock: nothing is touched
             self._warn(
                 "Not a project",
-                f"{folder} is not a SAM 3 Roto project: it has no project.json. "
-                f"Pick the project's {PROJECT_EXT} folder.",
+                f"{path} is not a SAM 3 Roto project: it has no {PROJECT_EXT} file. "
+                f"Pick the project's {PROJECT_EXT} file.",
             )
             return
         try:
@@ -574,19 +589,28 @@ class MainWindow(QMainWindow):
         except ProjectLocked as e:
             self._warn("Project already open", str(e))
             return
+        try:
+            converted = convert_layout(folder)  # decision 0016
+            project = Project.load(folder)
+        except (OSError, ValueError) as e:
+            lock.release()
+            self._warn("Project not opened", f"{path} could not be opened: {e}")
+            return
         if self.lock is not None:
             self.lock.release()
         self.lock = lock
         self.undo.clear()  # the stack belongs to one open project (decision 0012 item 4)
-        self.project = Project.load(folder)
+        self.project = project
         self.folder = folder
         self._recent = recent.add(folder)  # File > Open recent
         self._log = PromptLog(folder / "prompts.jsonl")
         self._layers = layer_state(self.project)
         self.session = None
         self.job = None
-        self.setWindowTitle(f"{folder.name} - {APP_NAME}")
+        self.setWindowTitle(f"{project_file(folder).name} - {APP_NAME}")
         self._problem = self._note = ""
+        if converted:
+            self._note = f"Project file made: open {project_file(folder).name} next time."
         self._prompting = 0
         self._frames_built = (0, 0)
         self._show_shot_info()

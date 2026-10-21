@@ -13,7 +13,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
-from sam3roto.core.project import Project
+from sam3roto.core.project import Project, project_file
 from sam3roto.store.masks import MaskStore
 from sam3roto.ui import overlays as O
 from sam3roto.ui.main_window import MainWindow
@@ -122,7 +122,7 @@ def test_click_shows_the_mask_and_hiding_saves_the_project(
     assert len(win.viewer.outlines) == 1
     win.objects.item("obj_0001").setCheckState(VISIBLE, Qt.CheckState.Unchecked)
     wait_until(lambda: win.viewer.fill.pixmap().isNull())
-    saved = json.loads((ui_project / "project.json").read_text(encoding="utf-8"))
+    saved = json.loads(project_file(ui_project).read_text(encoding="utf-8"))
     assert saved["objects"][0]["visible"] is False
     win.act_fill.trigger()  # fill off, outline on: independent toggles
     assert not win.viewer.show_fill and win.viewer.show_outline

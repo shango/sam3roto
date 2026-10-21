@@ -240,7 +240,7 @@ def test_engine_first_windows_continue_the_prompt_session(
 
     folder = tmp_path / "e191.s3r"
     folder.mkdir()
-    shutil.copy(PROJECT / "project.json", folder)
+    Project.load(PROJECT).save(folder)  # either layout (decision 0016)
     (folder / "prompts.jsonl").touch()
     shutil.copytree(
         PROJECT / "cache" / "model_frames" / mf.folder.name,

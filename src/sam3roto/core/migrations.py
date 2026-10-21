@@ -1,4 +1,4 @@
-"""`project.json` schema migrations (PRD 8, Versioning rules).
+"""Project file schema migrations (PRD 8, Versioning rules).
 
 Each entry upgrades a dict from version N to N + 1. Projects open in newer versions
 through migrations, never the reverse.
@@ -29,7 +29,18 @@ def _v1_to_v2(d: dict[str, Any]) -> dict[str, Any]:
     return d
 
 
-MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {1: _v1_to_v2}
+def _v2_to_v3(d: dict[str, Any]) -> dict[str, Any]:
+    """Decision 0016: the project file moves from `project.json` to `<name>.s3r` in the
+    project folder. The content is unchanged."""
+    d = copy.deepcopy(d)
+    d["schema_version"] = 3
+    return d
+
+
+MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    1: _v1_to_v2,
+    2: _v2_to_v3,
+}
 
 
 def migrate(d: dict[str, Any]) -> dict[str, Any]:

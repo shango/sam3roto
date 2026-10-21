@@ -35,7 +35,7 @@ Internal Windows desktop app (PySide6) with two modes. **Roto mode** (AI rotosco
 - All sam3 calls go through `SamAdapter` in `sam3roto.engine.adapter`. M0 documents the exact upstream request names in `docs/sam3_api_notes.md`.
 - Anchors: frames with a user prompt are never overwritten by propagation.
 - Chunking: windows of `chunk_len` (default 200) with 10-frame overlap, seeded by mask prompts; OOM halves `chunk_len` and retries once.
-- Storage: `project.json` (atomic writes), append-only `prompts.jsonl`, `masks.sqlite` (WAL, versioned COCO RLE). Coordinates: plate pixels, top-left origin, y down.
+- Storage: a project folder holding its project file `<name>.s3r` (JSON, atomic writes; decision 0016, schema 3; `project.json` before), append-only `prompts.jsonl`, `masks.sqlite` (WAL, versioned COCO RLE). Coordinates: plate pixels, top-left origin, y down.
 - Import rules (enforced by test): `core`, `store`, `io`, `splines`, `export`, `perf`, `recon` never import Qt or torch. Only `engine` imports sam3; only `engine3d` imports sam3d_objects, depth_anything_3, pytorch3d, kaolin, spconv, gsplat. `engine` and `engine3d` never import each other.
 
 ## Performance controls (PERFORMANCE.md)
@@ -110,4 +110,4 @@ pyproject.toml  uv.lock  CHANGELOG.md
 - Before each commit: `uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pyright --pythonplatform Windows && uv run pytest`
 - `uv run pytest -m gpu` (also `nuke`, `silhouette`, `slow`) on the GPU box
 - `uv run python tools/make_synthetic.py OUT --shape car --motion rotate --sam-noise`
-- `uv run sam3roto-cli new PLATE.####.exr SHOT.s3r`, then `uv run sam3roto-cli segment SHOT.s3r --click F X Y --propagate both [--adapter fake --fake-gt gt.npz]`
+- `uv run sam3roto-cli new PLATE.####.exr SHOT` (makes `SHOT/SHOT.s3r`), then `uv run sam3roto-cli segment SHOT/SHOT.s3r --click F X Y --propagate both [--adapter fake --fake-gt gt.npz]`

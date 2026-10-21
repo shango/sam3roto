@@ -20,7 +20,7 @@ Requirement IDs: `FR-PRF-*` for behavior, `PRF-*` for individual controls. Tests
 | Level | File | Holds | Example |
 | --- | --- | --- | --- |
 | Machine | `%LOCALAPPDATA%\SAM3Roto\settings.toml` | Speed-only settings, preset choice per mode, GPU profile, cache locations | `torch.compile`, proxy cache size, GPU residency |
-| Project | `project.json` `performance` block | Output-affecting settings for that shot | concept score threshold, chunk length, 3D steps, seed |
+| Project | the project file's `performance` block (`<name>.s3r`) | Output-affecting settings for that shot | concept score threshold, chunk length, 3D steps, seed |
 | Job | `masks.sqlite` `jobs.params` and `recon/.../recon_manifest.json` | Full effective snapshot (machine + project) at job start | everything, plus app, model and driver versions |
 
 Rules:

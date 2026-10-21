@@ -19,7 +19,7 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 
 from sam3roto import __version__
-from sam3roto.core.project import Project
+from sam3roto.core.project import Project, project_folder
 from sam3roto.core.prompts import PromptLog
 from sam3roto.engine.adapter import AdapterOOM, Direction, MaskResult, SamAdapter
 from sam3roto.engine.chunking import OVERLAP, plan_windows
@@ -142,7 +142,7 @@ class Engine:
         return self.project, self.store, self.mf
 
     def _reload_project(self) -> Project:
-        """Re-read project.json; the UI owns it and may have changed locks or objects."""
+        """Re-read the project file; the UI owns it and may have changed locks or objects."""
         assert self.folder is not None
         self.project = Project.load(self.folder)
         return self.project
@@ -304,7 +304,7 @@ class Engine:
 
     def session_open(self, p: P.SessionOpen) -> dict[str, Any]:
         self.session_close()
-        folder = Path(p.project)
+        folder = project_folder(Path(p.project))  # the folder or its .s3r file
         proj = Project.load(folder)
         if proj.color.gain is None:
             raise RpcError("E_SESSION", "project has no exposure gain; create it with the app")

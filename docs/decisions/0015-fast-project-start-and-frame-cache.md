@@ -1,6 +1,6 @@
 # 0015: Fast project start and a one-pass frame cache
 
-Date: 2026-10-21 (session 19). Status: **proposed**, waiting for the owner.
+Date: 2026-10-21 (session 19). Status: **accepted by the owner 2026-10-21** ("Accept 0015 and 0016 as proposed, with the recommended defaults (half-size viewer proxy [...]). Build 0015 items 1 to 5 first, then 0016."). Items 1 to 5 built in session 19 (see "As built"); item 6 stays for later.
 
 ## Problem
 
@@ -71,3 +71,25 @@ What we take from it: build the cache automatically at shot setup, bake the 8-bi
 
 1. Build items 1 to 5 as proposed, in that order, each committed green?
 2. Viewer proxy size: half (1920 on a UHD plate, 0.36 MB a frame) by default (PRF-G14's default is full today; the presets already use half), with full and quarter still offered?
+
+## As built (session 19)
+
+1. **Exposure:** `io.model_input.GainMeter` keeps the brightest 1% of luminance values as frames arrive (any order, any thread) and interpolates the 99th percentile exactly as `np.percentile` does (numpy 2.5.4's float32 `_lerp`); random tests with ties and bad values match to the bit, and ELOT0191's stored gain is unchanged. `io.new_project.shot_gain` reads the 24 frames six at a time (`GAIN_WORKERS`) after reading their sizes from the headers (`io.exr.data_size`). 17.4 s to 3.7 s on ELOT0191. The dialog counts the frames.
+2. **One pass:** `io.plate_cache` (`PassJob`, `run`, `PassProcess`, `PassThread`). Model frames are byte for byte the old builder's (`model_frames.encode`, test against the old code); `model_frames.build` is now a thin in-process wrapper. Proxies in `cache/viewer/<sha1 of plate, display and size>/%05d.jpg`, JPEG q95 4:4:4. `DisplayTransform.half` is OCIO baked into a table over every half value (0 pixels differ on random colours and HDR values). Files are written as `.tmp` and renamed; a pass skips what exists. With SAM 3.1 the engine runs the pass in a child process at below-normal priority that exits when its stdin closes; with the fake adapter (tests) on a thread (`--frame-pass`). `session.open` takes `frame`, `in_frame`, `out_frame`, `proxy`, returns once the model frames exist and reports proxies as `cached`. The viewer reads proxies (`FrameLoader(proxies=)`), falling back to the EXR through the table; the timeline shows a green cache line; PRF-G14 defaults to half (Quality keeps full). Paused and zoomed past the proxy (150 ms at rest), the frame at full resolution replaces it (`FULL` frames).
+3. **No ffmpeg.**
+4. **Engine at launch:** `MainWindow.start_engine()` from `app.py` (machine settings; log in `%LOCALAPPDATA%\SAM3Roto\logs\engine.log` until a project is open). Opening a project sends the settings that differ with `engine.configure`; one that needs a restart (a project's `max_objects`) gets a new engine.
+5. **Feedback:** a marching ring at each click waiting for its mask (`Viewer.set_busy`); `engine.status` reports `loading_s` and `load_s`; the window remembers the load time (`ui.load_time`, `model_load.json`) and the guide line says "Your click is queued: SAM 3.1 is loading (about N s left)".
+
+**Measured end to end** on the A4500 (`plates/m2/s19/scripts/e2e_start.py`, log `plates/m2/s19/e2e_run1.log`): launch, Create at once on ELOT0191, open, click the person on 1001 as soon as clicks are possible.
+
+| | Before (owner's run, `plates/new.s3r`) | After |
+| --- | --- | --- |
+| Create (exposure) | about 17 s | 3.8 s |
+| First image after the dialog closes | after the frame build | 0.7 s |
+| Clicks possible (every model frame built) | 28 s after open | 38 s after open (the pass also makes 240 proxies) |
+| SAM 3.1 ready | 54 s after open | before the session opened (35.6 s from launch, about 25 s alone) |
+| First click to its mask | about 23 s | 1.2 s |
+| Create pressed to first mask | about 75 s | about 43 s |
+| Viewer cache | each frame on demand (840 ms) | all 240 proxies by 38 s; 12 ms a frame |
+
+The pass slows a concurrent model load by about 10 s (disk and CPU): the GPU UI test, whose project had model frames but no proxies, saw its first prompt at 34.9 s instead of 24.7 s. In the app the model is still ready before the model frames, so the pass is what a first click waits for; item 6 (clicks before the whole cache) is the next step if that wait matters. GPU suite on this code: 21 passed (`plates/m2/s19/gpu.log`), no UI stall over 100 ms.

@@ -280,7 +280,7 @@ Project format `schema_version` 2 (migration from 1, fixture, working agreement 
 Folder additions:
 
 ```
-shot_name.s3r/
+shot_name/
   cache/source_frames/<source_hash>/%05d.jpg     movie and image-sequence decode cache (q95 4:4:4)
   recon/<rec_id>/v<NNN>/
     views.json  views/images/N.png  views/<obj>/N.png

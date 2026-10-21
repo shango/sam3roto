@@ -1,5 +1,6 @@
 """M2.1 UI shell (PRD 4, 11; NFR-01, FR-APP-02 detection), offscreen against the fake engine."""
 
+import json
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -9,7 +10,7 @@ import pytest
 from PySide6.QtCore import QThread
 from PySide6.QtWidgets import QApplication, QDockWidget
 
-from sam3roto.core.project import Project
+from sam3roto.core.project import Project, project_file
 from sam3roto.rpc.protocol import RpcError
 from sam3roto.ui import main_window
 from sam3roto.ui.bridge import EngineBridge
@@ -213,3 +214,26 @@ def test_a_project_needing_a_restart_setting_gets_a_new_engine(
     assert win.bridge is not first and win._engine_settings["max_objects"] == 32
     assert not first.running
     win.close()
+
+
+def test_open_takes_the_s3r_file_and_converts_a_project_from_before(
+    fake_engine_args: list[str], ui_project: Path, wait_until: Any
+) -> None:
+    """Decision 0016: File > Open picks the `.s3r` file; a project from before (a folder
+    with `project.json`) is converted in place when it opens."""
+    f = project_file(ui_project)
+    d = json.loads(f.read_text(encoding="utf-8"))
+    d["schema_version"] = 2
+    (ui_project / "project.json").write_text(json.dumps(d), encoding="utf-8")
+    f.unlink()
+    win = MainWindow(fake_engine_args)
+    win.open_project(ui_project / "project.json")
+    assert (ui_project / "sh.s3r").is_file() and not (ui_project / "project.json").exists()
+    assert win.folder == ui_project and win.windowTitle().startswith("sh.s3r")
+    wait_until(lambda: win.session is not None)
+    win.close()
+    again = MainWindow(fake_engine_args)
+    again.open_project(ui_project / "sh.s3r")
+    assert again.folder == ui_project
+    wait_until(lambda: again.session is not None)
+    again.close()

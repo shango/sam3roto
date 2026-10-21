@@ -60,6 +60,19 @@ def scan_plate(pattern: str) -> PlateScan:
     )
 
 
+BAD_NAME = '\\/:*?"<>|'  # not allowed in Windows file names
+
+
+def free_name(parent: Path, shot: str) -> str:
+    """The shot's name, or `<shot>_roto` (then `_roto2`, ...) when a non-empty folder of
+    that name is already there (often the plate's own folder)."""
+    for name in (shot, f"{shot}_roto", *(f"{shot}_roto{i}" for i in range(2, 100))):
+        folder = parent / name
+        if not (folder.exists() and any(folder.iterdir())):
+            return name
+    return f"{shot}_roto"
+
+
 class NewProjectDialog(QDialog):
     created = Signal(object)  # Path of the new project folder
 
@@ -98,11 +111,18 @@ class NewProjectDialog(QDialog):
         self.long_edge.setValue(int(le.default))
         self.long_edge.setSuffix(" px")
         self.long_edge.setToolTip(le.help)
-        self.folder = QLineEdit()
-        self.folder.setObjectName("project_folder")
-        self.folder.textChanged.connect(lambda _: self._update())
+        # Decision 0016: the project is a folder `<location>/<name>/` holding `<name>.s3r`.
+        self.location = QLineEdit()
+        self.location.setObjectName("project_location")
+        self.location.textChanged.connect(lambda _: self._update())
         browse_folder = QPushButton("Browse...")
         browse_folder.clicked.connect(self._browse_folder)
+        self.name = QLineEdit()
+        self.name.setObjectName("project_name")
+        self.name.textChanged.connect(lambda _: self._update())
+        self.target = QLabel()
+        self.target.setObjectName("project_target")
+        self.target.setWordWrap(True)
         self.problem = QLabel()
         self.problem.setObjectName("problem")
         self.problem.setWordWrap(True)
@@ -125,9 +145,11 @@ class NewProjectDialog(QDialog):
         form.addRow("RGB source", self.rgb)
         form.addRow(le.label, self.long_edge)
         row2 = QHBoxLayout()
-        row2.addWidget(self.folder, 1)
+        row2.addWidget(self.location, 1)
         row2.addWidget(browse_folder)
-        form.addRow("Project", row2)
+        form.addRow("Location", row2)
+        form.addRow("Name", self.name)
+        form.addRow("", self.target)
         lay = QVBoxLayout(self)
         lay.addLayout(form)
         lay.addWidget(self.problem)
@@ -178,23 +200,23 @@ class NewProjectDialog(QDialog):
         self.found.setText(text)
         self.rgb.clear()
         self.rgb.addItems(plate.rgb_sources or ["R,G,B"])
-        if not self.folder.text().strip():
+        if not self.location.text().strip():  # next to the plate's folder, named after the shot
             parent = Path(seq.prefix).parent.parent
-            self.folder.setText(str(parent / f"{shot_name(pattern)}{PROJECT_EXT}"))
+            self.location.setText(str(parent))
+            self.name.setText(free_name(parent, shot_name(pattern)))
         self._update()
 
     # Project -------------------------------------------------------------------------
 
     def _browse_folder(self) -> None:
-        start = str(Path(self.folder.text()).parent) if self.folder.text() else ""
-        path, _ = QFileDialog.getSaveFileName(self, "New project", start, f"*{PROJECT_EXT}")
+        start = self.location.text().strip()
+        path = QFileDialog.getExistingDirectory(self, "Where the project folder goes", start)
         if path:
-            p = Path(path)
-            self.folder.setText(str(p if p.suffix == PROJECT_EXT else p.with_suffix(PROJECT_EXT)))
+            self.location.setText(path)
 
     def project_folder(self) -> Path | None:
-        text = self.folder.text().strip()
-        return Path(text) if text else None
+        where, name = self.location.text().strip(), self.name.text().strip()
+        return Path(where) / name if where and name else None
 
     def problems(self) -> list[str]:
         """Why Create is not possible yet (empty when it is)."""
@@ -203,14 +225,21 @@ class NewProjectDialog(QDialog):
             out.append("No plate frames found yet.")
         elif self.plate.seq.gaps and not self.hold.isChecked():
             out.append("Frames are missing: tick 'Hold missing frames' to continue.")
+        name = self.name.text().strip()
         folder = self.project_folder()
-        if folder is None:
-            out.append("Choose where to save the project.")
+        if any(c in BAD_NAME for c in name):
+            out.append(f"A project name cannot contain {' '.join(BAD_NAME)}.")
+        elif folder is None:
+            out.append("Choose where to save the project and its name.")
         elif folder.exists() and any(folder.iterdir()):
             out.append(f"{folder} exists and is not empty.")
         return out
 
     def _update(self) -> None:
+        folder = self.project_folder()
+        name = self.name.text().strip()
+        ok = folder is not None and not any(c in BAD_NAME for c in name)
+        self.target.setText(f"Creates {folder / f'{name}{PROJECT_EXT}'}" if ok and folder else "")
         self.hold.setEnabled(self.plate is not None and bool(self.plate.seq.gaps))
         problems = self.problems()
         notes = list(problems)

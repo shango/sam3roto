@@ -1,10 +1,13 @@
 """Command-line client (M1): create a project and drive the engine without the UI.
 
-sam3roto-cli new "D:/sh010/plate.####.exr" D:/sh010/sh010.s3r
-sam3roto-cli segment D:/sh010/sh010.s3r --click 1001 812 433 --propagate both
-sam3roto-cli segment D:/sh010/sh010.s3r --obj obj_0001 --click 1001 812 433 \\
+sam3roto-cli new "D:/sh010/plate/plate.####.exr" D:/sh010/roto
+sam3roto-cli segment D:/sh010/roto/roto.s3r --click 1001 812 433 --propagate both
+sam3roto-cli segment D:/sh010/roto --obj obj_0001 --click 1001 812 433 \\
     --obj obj_0002 --click 1001 300 200 --propagate both
-sam3roto-cli export D:/sh010/sh010.s3r
+sam3roto-cli export D:/sh010/roto/roto.s3r
+
+`new` makes the project folder and its project file `<folder name>.s3r` (decision 0016);
+the other commands take the folder or the `.s3r` file.
 """
 
 import argparse
@@ -14,7 +17,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from sam3roto.core.project import PROJECT_EXT, Project
+from sam3roto.core.project import Project, project_file, project_folder
 from sam3roto.core.prompts import PromptLog
 from sam3roto.export.shot import ExportSettings, export_shot
 from sam3roto.io.new_project import MAX_VERIFIED_FRAMES, create_project
@@ -85,7 +88,7 @@ def prompt_groups(seq: list[tuple[str, Any]]) -> list[tuple[str | None, Points, 
 
 
 def segment(a: argparse.Namespace) -> int:
-    folder: Path = a.project
+    folder = project_folder(a.project)
     proj = Project.load(folder)
     try:
         eff = effective("roto", proj, load_machine(), job=parse_sets(a.set), job_preset=a.preset)
@@ -179,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     n = sub.add_parser("new", help="create a project from an EXR sequence")
     n.add_argument("pattern")
-    n.add_argument("project", type=Path)
+    n.add_argument("project", type=Path, help="the project folder to make")
     n.add_argument("--rgb", default="R,G,B")
     n.add_argument("--hold-missing", action="store_true")
     n.add_argument("--long-edge", type=int, default=2048)
@@ -227,10 +230,13 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--no-nk", action="store_true", help="skip the Nuke .nk Roto script")
     a = ap.parse_args(argv)
     if a.cmd == "new":
-        if a.project.suffix != PROJECT_EXT:
-            ap.error(f"project folder must end in {PROJECT_EXT}")
+        if a.project.exists() and any(a.project.iterdir()):
+            ap.error(f"{a.project} exists and is not empty")
         p = create_project(a.pattern, a.project, a.rgb, a.hold_missing, a.long_edge)
-        print(f"created {a.project}: {p.plate.first}-{p.plate.last}, gain {p.color.gain:.4f}")
+        print(
+            f"created {project_file(a.project)}: {p.plate.first}-{p.plate.last}, "
+            f"gain {p.color.gain:.4f}"
+        )
         if (n := p.plate.last - p.plate.first + 1) > MAX_VERIFIED_FRAMES:
             print(
                 f"warning: {n} frames; shots over {MAX_VERIFIED_FRAMES} frames are outside the "
@@ -249,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
             last=a.last,
             out_dir=a.out,
         )
-        print(f"wrote {export_shot(a.project, st)}")
+        print(f"wrote {export_shot(project_folder(a.project), st)}")
         return 0
     return segment(a)
 
