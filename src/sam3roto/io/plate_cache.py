@@ -3,13 +3,16 @@
 Each EXR is read once, as half, and gives SAM's model frame (PRD 6, byte for byte what
 `model_frames` always wrote) and, when asked, the viewer's proxy: the OCIO display transform
 as a half-float table (`DisplayTransform.half`, exact), shrunk by the proxy divisor (PRF-G14),
-JPEG. The frame on screen comes first, then in to out, then the rest. Files are written
-atomically and finished frames are skipped, so a stopped pass resumes where it left off.
+JPEG. The frame on screen comes first, then in to out, then the rest; a frame asked for
+meanwhile (`prioritize`: a click ahead of the pass, decision 0015 item 6) goes next. Files are
+written atomically and finished frames are skipped, so a stopped pass resumes where it left
+off.
 
 The engine runs a pass in a child process at below-normal priority (`PassProcess`), so the
 UI and SAM 3.1's load keep their CPU and their Python lock (in the engine process the build
-doubled the load, decision 0015). The child prints one JSON line per finished frame and
-exits when its stdin closes, so it never outlives the engine.
+doubled the load, decision 0015). The child prints one JSON line per finished frame, reads
+frames to make next from its stdin, and exits when its stdin closes, so it never outlives
+the engine.
 """
 
 import hashlib
@@ -19,9 +22,10 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 from collections import deque
 from collections.abc import Callable, Iterator
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -62,6 +66,7 @@ class PassJob:
     lo: int | None = None  # in and out
     hi: int | None = None
     workers: int = 0  # 0: every core, at most 8
+    delay: float = 0.0  # tests: seconds added to each frame, made one at a time
 
 
 def proxy_folder(project: Path, plate: PlateInfo, divisor: int) -> Path:
@@ -94,6 +99,16 @@ def order(first: int, last: int, start: int | None, lo: int | None, hi: int | No
     return out
 
 
+def model_frames_of(job: PassJob) -> ModelFrames:
+    """The model frames `job` makes (folder, numbering, size), known before any exists; the
+    pass writes the same as `meta.json` once the last one is done."""
+    seq = scan(job.pattern, allow_gaps=job.hold_missing)
+    width, height = data_size(seq.resolve(job.first, job.hold_missing), job.rgb_source)
+    size, scale = model_size(width, height, job.long_edge)
+    count = job.last - job.first + 1
+    return ModelFrames(Path(job.model_dir), job.first, count, scale, size[0], size[1])
+
+
 def shrink(img: np.ndarray, divisor: int) -> np.ndarray:
     """The proxy size the viewer has always used."""
     if divisor <= 1:
@@ -109,10 +124,16 @@ def _write(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-def run(job: PassJob, report: Report, stop: Callable[[], bool] = lambda: False) -> None:
+def run(
+    job: PassJob,
+    report: Report,
+    stop: Callable[[], bool] = lambda: False,
+    urgent: Callable[[], list[int]] = list,
+) -> None:
     """Make every missing model frame and proxy. `report` gets, from this thread:
     `{"frame", "model", "proxy"}` per frame written (which of the two it wrote), and
-    `{"model_ready": True}` once every model frame exists (meta.json written)."""
+    `{"model_ready": True}` once every model frame exists (meta.json written). `urgent`
+    returns frames asked for since its last call; they go next."""
     model_dir = Path(job.model_dir)
     proxy_dir = Path(job.proxy_dir) if job.proxy_dir else None
     for d in (model_dir, proxy_dir):
@@ -123,10 +144,9 @@ def run(job: PassJob, report: Report, stop: Callable[[], bool] = lambda: False) 
     seq = scan(job.pattern, allow_gaps=job.hold_missing)
     frames = list(range(job.first, job.last + 1))
     width, height = data_size(seq.resolve(job.first, job.hold_missing), job.rgb_source)
-    size, scale = model_size(width, height, job.long_edge)
-
-    def model_file(f: int) -> Path:
-        return model_dir / f"{f - job.first:05d}.jpg"
+    mf = model_frames_of(job)
+    size = (mf.width, mf.height)
+    model_file = mf.path
 
     model_ready = (model_dir / "meta.json").exists()
     have = sum(model_file(f).exists() for f in frames) if not model_ready else len(frames)
@@ -134,7 +154,6 @@ def run(job: PassJob, report: Report, stop: Callable[[], bool] = lambda: False) 
     def finish_model() -> None:
         nonlocal model_ready
         if not model_ready and have == len(frames):
-            mf = ModelFrames(model_dir, job.first, len(frames), scale, size[0], size[1])
             meta = {k: v for k, v in asdict(mf).items() if k != "folder"}
             write_json_atomic(model_dir / "meta.json", meta)
             model_ready = True
@@ -156,6 +175,8 @@ def run(job: PassJob, report: Report, stop: Callable[[], bool] = lambda: False) 
         ppath = proxy_path(proxy_dir, job.first, f) if proxy_dir is not None else None
         need_model = not mpath.exists()
         need_proxy = ppath is not None and not ppath.exists()
+        if job.delay:
+            time.sleep(job.delay)
         half = read_rgb(seq.resolve(f, job.hold_missing), job.rgb_source, "half")
         if half.shape[:2] != (height, width):
             raise ValueError(
@@ -172,18 +193,40 @@ def run(job: PassJob, report: Report, stop: Callable[[], bool] = lambda: False) 
             _write(ppath, buf.tobytes())
         return f, need_model, need_proxy
 
-    workers = job.workers or min(8, os.cpu_count() or 4)
+    workers = 1 if job.delay else job.workers or min(8, os.cpu_count() or 4)
+    left, queued = set(todo), deque(todo)
+
+    def take() -> int | None:
+        """The next frame: one asked for now, else the next in order."""
+        for f in reversed(urgent()):
+            if f in left:
+                queued.appendleft(f)
+        while queued:
+            f = queued.popleft()
+            if f in left:
+                left.discard(f)
+                return f
+        return None
+
     with ThreadPoolExecutor(workers, thread_name_prefix="plate-cache") as pool:
-        pending: deque[Future[tuple[int, bool, bool]]] = deque()
-        nxt = 0
-        while pending or nxt < len(todo):
-            while nxt < len(todo) and len(pending) < workers * 2:  # bounded, so stop is quick
-                pending.append(pool.submit(one, todo[nxt]))
-                nxt += 1
-            f, made_model, made_proxy = pending.popleft().result()
-            have += made_model
-            report({"frame": f, "model": made_model, "proxy": made_proxy})
-            finish_model()
+        pending: set[Future[tuple[int, bool, bool]]] = set()
+        started: dict[Future[tuple[int, bool, bool]], int] = {}
+        while pending or left:
+            # One frame waits beyond the busy workers: a stop is quick, and a frame asked for
+            # starts as soon as a worker is free.
+            while left and len(pending) < workers + 1:
+                f = take()
+                if f is None:
+                    break
+                fut = pool.submit(one, f)
+                started[fut] = len(started)
+                pending.add(fut)
+            finished, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for fut in sorted(finished, key=started.__getitem__):
+                f, made_model, made_proxy = fut.result()
+                have += made_model
+                report({"frame": f, "model": made_model, "proxy": made_proxy})
+                finish_model()
             if stop():
                 for fut in pending:
                     fut.cancel()
@@ -193,9 +236,27 @@ def run(job: PassJob, report: Report, stop: Callable[[], bool] = lambda: False) 
         raise RuntimeError(f"model frames incomplete in {model_dir}")
 
 
+class _Asked:
+    """Frames asked for out of order, taken by the pass (`run`'s `urgent`)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._frames: list[int] = []
+
+    def add(self, frame: int) -> None:
+        with self._lock:
+            self._frames.append(frame)
+
+    def take(self) -> list[int]:
+        with self._lock:
+            out, self._frames = self._frames, []
+        return out
+
+
 class PassProcess:
     """A pass in a child process at below-normal priority. Iterate it for its reports;
-    `stop()` ends it (the child exits when its stdin closes)."""
+    `prioritize(frame)` makes that frame next; `stop()` ends it (the child exits when its
+    stdin closes)."""
 
     def __init__(self, job: PassJob) -> None:
         flags = 0
@@ -215,6 +276,14 @@ class PassProcess:
             if line.strip():
                 yield json.loads(line)
 
+    def prioritize(self, frame: int) -> None:
+        try:
+            assert self.proc.stdin is not None
+            self.proc.stdin.write(f"{frame}\n")
+            self.proc.stdin.flush()
+        except (OSError, ValueError):  # the pass has ended
+            pass
+
     def stop(self) -> None:
         try:
             if self.proc.stdin is not None:
@@ -231,12 +300,13 @@ class PassThread:
     def __init__(self, job: PassJob) -> None:
         self._events: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self._stop = False
+        self._asked = _Asked()
         self._thread = threading.Thread(target=self._run, args=(job,), daemon=True)
         self._thread.start()
 
     def _run(self, job: PassJob) -> None:
         try:
-            run(job, self._events.put, stop=lambda: self._stop)
+            run(job, self._events.put, stop=lambda: self._stop, urgent=self._asked.take)
             self._events.put({"done": True})
         except Exception as e:
             self._events.put({"error": f"{type(e).__name__}: {e}"})
@@ -246,20 +316,29 @@ class PassThread:
         while (event := self._events.get()) is not None:
             yield event
 
+    def prioritize(self, frame: int) -> None:
+        self._asked.add(frame)
+
     def stop(self) -> None:
         self._stop = True
         self._thread.join(timeout=10)
 
 
-def _exit_with_parent() -> None:
-    sys.stdin.read()  # returns at EOF: the engine stopped the pass, or is gone
+def _read_parent(asked: _Asked) -> None:
+    """Frames to make next, one per line, until EOF: the engine stopped the pass or is gone."""
+    for line in sys.stdin:
+        try:
+            asked.add(int(line))
+        except ValueError:
+            pass
     os._exit(0)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     job = PassJob(**json.loads(args[0]))
-    threading.Thread(target=_exit_with_parent, name="parent-watch", daemon=True).start()
+    asked = _Asked()
+    threading.Thread(target=_read_parent, args=(asked,), name="parent-watch", daemon=True).start()
     if sys.platform != "win32":  # Windows: the engine starts it at below-normal priority
         os.nice(5)
     lock = threading.Lock()
@@ -269,7 +348,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(event), flush=True)
 
     try:
-        run(job, report)
+        run(job, report, urgent=asked.take)
     except Exception as e:  # the engine reads it and fails the session open
         report({"error": f"{type(e).__name__}: {e}"})
         return 1

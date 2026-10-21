@@ -111,15 +111,59 @@ def _gt_iou(shot_dir: Path, store: MaskStore, obj: str, frame: int) -> float:
 
 def test_session_open_builds_model_frames(shot_dir: Path, project: Path) -> None:
     eng, rec = _engine(shot_dir)
-    r = eng.session_open(P.SessionOpen(project=str(project)))
+    r = eng.session_open(P.SessionOpen(project=str(project), wait=True))
     assert r["frame_count"] == 30 and r["model_size"] == [320, 200] and r["scale"] == 1.0
     assert len(list((project / "cache" / "model_frames").glob("*/*.jpg"))) == 30
     assert rec.of("progress")[-1]["done"] == 30
 
 
+def _built(rec: Recorder) -> list[int]:
+    return [p["frame"] for p in rec.of("progress") if p["job"] == "build_frames"]
+
+
+def test_prompts_work_while_the_model_frames_are_made(shot_dir: Path, project: Path) -> None:
+    """Decision 0015 item 6: `session.open` replies once the frame on screen exists; a click
+    there gets its mask from a session of the frames made so far, a click ahead of the pass
+    has its frame made next, and a propagation waits for every frame, then runs in the full
+    window with the prompts replayed (decision 0010 item 2), not restarted from the masks."""
+    rec = Recorder()
+    adapter = FakeSamAdapter(shot_dir / "gt.npz")
+    eng = Engine(adapter, rec, frame_delay=0.1)  # 30 frames, one at a time: about 3 s
+    r = eng.session_open(P.SessionOpen(project=str(project), frame=1005))
+    assert r["frame_count"] == 30 and r["model_size"] == [320, 200]
+    assert eng.frames is not None and not eng.frames.ready()
+    assert _click(eng, 1005)["version"] == 1
+    assert eng.partial and eng.session is not None and eng.session[1] < LAST
+    _click(eng, 1028, "obj_0002")  # ahead of the pass
+    assert _built(rec).index(1028) < 6, _built(rec)  # in order it is the 28th
+    _propagate(eng, start=1005, direction="both", objs=["obj_0001"])
+    assert rec.of("job_done")[-1]["status"] == "ok"
+    assert eng.frames.ready() and not eng.partial
+    assert adapter.opened[-1] == (0, 30)
+    assert not [r for r in adapter.restarts if r[1] == "obj_0001"]  # its click replayed
+    assert eng.store is not None
+    assert eng.store.frames("obj_0001") == list(range(FIRST, LAST + 1))
+    assert min(_gt_iou(shot_dir, eng.store, "obj_0001", f) for f in range(FIRST, LAST + 1)) > 0.99
+
+
+def test_a_propagation_waiting_for_the_frames_can_be_cancelled(
+    shot_dir: Path, project: Path
+) -> None:
+    """Decision 0015 item 6, FR-SEG-05: Esc while tracking waits for the frames."""
+    rec = Recorder()
+    eng = Engine(FakeSamAdapter(shot_dir / "gt.npz"), rec, frame_delay=0.1)
+    eng.session_open(P.SessionOpen(project=str(project), frame=1001))
+    _click(eng, 1001)
+    eng.propagate(P.Propagate(start=1001, direction="fwd"), lambda r: eng.cancelled.add(r["job"]))
+    assert rec.of("job_done")[-1]["status"] == "cancelled"
+    assert eng.frames is not None and not eng.frames.ready()
+    assert eng.store is not None and eng.store.frames("obj_0001") == [1001]
+    eng.session_close()
+
+
 def test_click_then_propagate_both(shot_dir: Path, project: Path) -> None:
     eng, rec = _engine(shot_dir)
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     r = _click(eng, 1010)
     assert r["version"] == 1
     assert _propagate(eng, start=1010, direction="both")["job"]
@@ -135,7 +179,7 @@ def test_click_then_propagate_both(shot_dir: Path, project: Path) -> None:
 def test_anchor_stops_propagation(shot_dir: Path, project: Path) -> None:
     """FR-SEG-06: correction re-propagation stops before the next anchor."""
     eng, _ = _engine(shot_dir)
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     _click(eng, 1005)
     _click(eng, 1020)
     _propagate(eng, start=1005, direction="fwd")
@@ -149,7 +193,7 @@ def test_anchor_stops_propagation(shot_dir: Path, project: Path) -> None:
 def test_in_out_range(shot_dir: Path, project: Path) -> None:
     """FR-SEG-07: frames outside in/out are untouched."""
     eng, _ = _engine(shot_dir)
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     _click(eng, 1010)
     _propagate(eng, start=1010, direction="both", in_frame=1008, out_frame=1012)
     assert eng.store is not None
@@ -159,7 +203,7 @@ def test_in_out_range(shot_dir: Path, project: Path) -> None:
 def test_locked_object_rejected_and_skipped(shot_dir: Path, project: Path) -> None:
     """FR-LAY-01: lock prevents prompts and propagation from changing that object."""
     eng, _ = _engine(shot_dir)
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     _click(eng, 1010)
     proj = Project.load(project)
     proj.object("obj_0001").locked = True
@@ -174,7 +218,7 @@ def test_locked_object_rejected_and_skipped(shot_dir: Path, project: Path) -> No
 def test_box_and_concept(shot_dir: Path, project: Path) -> None:
     """FR-SEG-02, FR-SEG-03."""
     eng, rec = _engine(shot_dir)
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     cx, cy = _center(1001)
     eng.prompt_box(
         P.PromptBox(frame=1001, obj="obj_0002", box=(cx - 60, cy - 60, cx + 60, cy + 60))
@@ -188,7 +232,7 @@ def test_box_and_concept(shot_dir: Path, project: Path) -> None:
 
 def test_chunked_equals_unchunked(shot_dir: Path, project: Path, tmp_path: Path) -> None:
     eng, _ = _engine(shot_dir, chunk_len=12)
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     _click(eng, 1001)
     _propagate(eng, start=1001, direction="fwd")
     assert eng.store is not None
@@ -202,7 +246,7 @@ def test_first_windows_continue_the_prompt_session(shot_dir: Path, project: Path
     the clicked object never restarts from its stored mask on the prompt frame; later
     windows restart as before, seeded `overlap` frames back."""
     eng, rec = _engine(shot_dir, chunk_len=24)
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     _click(eng, 1015)
     fake: FakeSamAdapter = eng.adapter  # type: ignore[assignment]
     assert fake.opened == [(2, 24)]  # the prompt session covers 1003-1026
@@ -227,7 +271,7 @@ def test_restarts_get_every_other_objects_mask(shot_dir: Path, project: Path) ->
     """Decision 0010 item 1: a restarting object gets the other objects' masks on the
     restart frame as neighbours, including objects outside this propagation."""
     eng, _ = _engine(shot_dir, chunk_len=24)
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     _click(eng, 1015)
     cx, cy = _center(1015)
     box = (cx - 60, cy - 60, cx + 60, cy + 60)
@@ -250,7 +294,7 @@ def test_restarts_get_every_other_objects_mask(shot_dir: Path, project: Path) ->
 
 def test_oom_retry_then_e_oom(shot_dir: Path, project: Path) -> None:
     eng, rec = _engine(shot_dir, chunk_len=40, oom_over=25)
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     with pytest.raises(Exception, match="OOM"):
         _click(eng, 1001)  # interactive session of 30 frames is over the limit
     eng.chunk_len = 24
@@ -268,7 +312,7 @@ def test_oom_retry_then_e_oom(shot_dir: Path, project: Path) -> None:
 def test_cancel_keeps_finished_frames(shot_dir: Path, project: Path) -> None:
     """FR-SEG-05: cancel stops within 2 frames; finished frames kept."""
     eng, rec = _engine(shot_dir, delay=0.02)
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     _click(eng, 1001)
     errors: list[BaseException] = []
 
@@ -507,7 +551,7 @@ def test_text_and_click_groups_run_separate_passes(shot_dir: Path, project: Path
     """A text group and the click group propagate in separate passes in every window, and
     the text object is carried into each new window with its text."""
     eng, rec = _engine(shot_dir, chunk_len=12)
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     fake = eng.adapter
     assert isinstance(fake, FakeSamAdapter)
     _click(eng, 1001)
@@ -534,7 +578,7 @@ def test_text_and_click_groups_run_separate_passes(shot_dir: Path, project: Path
 def test_logits_stored_with_masks(shot_dir: Path, project: Path) -> None:
     """PRD 8 / PRF-R08: logits are stored with every prompt and propagated mask."""
     eng, _ = _engine(shot_dir)
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     _click(eng, 1010)
     _propagate(eng, start=1010, direction="fwd")
     assert eng.store is not None
@@ -552,7 +596,7 @@ def test_mask_threshold_applies_to_logits(shot_dir: Path, project: Path, thr: fl
     """PRF-R09: the output threshold grows or shrinks masks through the stored logits."""
     eng, _ = _engine(shot_dir)
     eng.mask_threshold = thr
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     _click(eng, 1010)
     assert eng.store is not None
     r = eng.store.get("obj_0001", 1010, logits=True)
@@ -586,7 +630,7 @@ def test_capabilities_report_disabled_settings(shot_dir: Path) -> None:
 def test_configure_next_job_waits_for_the_next_request(shot_dir: Path, project: Path) -> None:
     """FR-PRF-05: `next_job` values never change a running job; they apply at the next one."""
     eng, _ = _engine(shot_dir)
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     _click(eng, 1010)
     r = eng.configure(P.Configure(settings={"chunk_len": 48, "PRF-R10": 0.55}))
     assert r == {"applied": ["chunk_len", "concept_threshold"], "needs_restart": [], "rejected": {}}
@@ -625,7 +669,7 @@ def test_configure_restart_and_rejections(shot_dir: Path) -> None:
 def test_every_job_stores_a_settings_snapshot(shot_dir: Path, project: Path) -> None:
     """FR-PRF-06: prompt and propagate jobs record the full effective settings and hash."""
     eng, _ = _engine(shot_dir, chunk_len=12)
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     _click(eng, 1010)
     _propagate(eng, start=1010, direction="fwd")
     assert eng.store is not None
@@ -642,7 +686,7 @@ def test_oom_fail_fast_policy(shot_dir: Path, project: Path) -> None:
     adapter = FakeSamAdapter(shot_dir / "gt.npz", oom_over=25)
     eng = Engine(adapter, rec, settings={"oom_policy": "fail_fast", "chunk_len": 40})
     eng.chunk_len = 24  # under the fake's limit for the click itself
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     _click(eng, 1001)
     adapter.oom_over = 15
     _propagate(eng, start=1001, direction="fwd")
@@ -653,7 +697,7 @@ def test_oom_fail_fast_policy(shot_dir: Path, project: Path) -> None:
 
 def test_release_gpu(shot_dir: Path, project: Path) -> None:
     eng, _ = _engine(shot_dir)
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     assert eng.release_gpu() == {"released": True}
     assert eng.adapter.released == 1 and eng.store is None  # type: ignore[attr-defined]
 
@@ -750,7 +794,7 @@ def test_undo_and_redo_a_correction_and_a_propagation(shot_dir: Path, project: P
     """Decision 0012 items 1 and 2: undo shows the version before the job again and SAM
     forgets the object; redo gives back exactly the same masks."""
     eng, rec = _engine(shot_dir)
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     store = eng.store
     assert store is not None
     _ui_click(eng, 1010, _center(1010))
@@ -796,12 +840,12 @@ def test_correction_after_reopen_starts_from_the_mask_on_screen(
     replayed from the log (nothing written), and a lone negative click on a propagated
     frame starts from the mask the artist sees instead of from nothing."""
     eng, _ = _engine(shot_dir)
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     _ui_click(eng, 1010, _center(1010))
     _propagate(eng, start=1010, direction="fwd")
     eng.session_close()
     eng2, _ = _engine(shot_dir)
-    eng2.session_open(P.SessionOpen(project=str(project)))
+    eng2.session_open(P.SessionOpen(project=str(project), wait=True))
     store, fake = eng2.store, _fake(eng2)
     assert store is not None
     shown = _area(store, 1020)
@@ -823,12 +867,12 @@ def test_a_box_starts_fresh_and_replays_keep_both_kinds(shot_dir: Path, project:
     """Decision 0012 item 3: a box says where the object is, so it never starts from the
     stored mask; replaying a frame with a box and clicks restores both."""
     eng, _ = _engine(shot_dir)
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     _ui_click(eng, 1010, _center(1010))
     _propagate(eng, start=1010, direction="fwd")
     eng.session_close()
     eng2, _ = _engine(shot_dir)
-    eng2.session_open(P.SessionOpen(project=str(project)))
+    eng2.session_open(P.SessionOpen(project=str(project), wait=True))
     cx, cy = _center(1020)
     box = (cx - 50, cy - 50, cx + 50, cy + 50)
     PromptLog(project / "prompts.jsonl").append(1020, "obj_0001", "box", {"box": list(box)})
@@ -836,7 +880,7 @@ def test_a_box_starts_fresh_and_replays_keep_both_kinds(shot_dir: Path, project:
     assert _fake(eng2).bases == []
     eng2.session_close()
     eng3, _ = _engine(shot_dir)
-    eng3.session_open(P.SessionOpen(project=str(project)))
+    eng3.session_open(P.SessionOpen(project=str(project), wait=True))
     _ui_click(eng3, 1020, (cx, cy), label=0)
     held = _fake(eng3).held["obj_0001"][1020 - FIRST]
     assert held["box"] == box and held["labels"] == [0] and held["base"] is None
@@ -846,7 +890,7 @@ def test_job_requests_refuse_unknown_and_live_jobs(shot_dir: Path, project: Path
     from sam3roto.engine.server import dispatch
 
     eng, _ = _engine(shot_dir)
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     job = _ui_click(eng, 1010, _center(1010))["job"]
     for method, params in (
         ("job.undo", P.JobRef(job="nope")),
@@ -867,7 +911,7 @@ def test_mark_stale_flags_the_masks_of_the_open_session(shot_dir: Path, project:
     eng, _ = _engine(shot_dir)
     with pytest.raises(RpcError, match="E_SESSION"):
         eng.session_mark_stale()
-    eng.session_open(P.SessionOpen(project=str(project)))
+    eng.session_open(P.SessionOpen(project=str(project), wait=True))
     _click(eng, FIRST)
     assert eng.session_mark_stale() == {"marked": 1}
     assert eng.store is not None

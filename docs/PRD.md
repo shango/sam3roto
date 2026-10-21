@@ -310,7 +310,7 @@ class SamAdapter(Protocol):
 | Method | Params | Result |
 | --- | --- | --- |
 | `engine.status` | none | model version, GPU name, VRAM used/total, busy flag |
-| `session.open` | project path; frame on screen, in, out and viewer proxy size (decision 0015) | frame count, model frame size, transform hash; returns once every model frame exists, while the proxies keep coming |
+| `session.open` | project path; frame on screen, in, out and viewer proxy size (decision 0015); `wait` | frame count, model frame size, transform hash; returns once the frame on screen exists, while the other model frames and the proxies keep coming (prompts work meanwhile; a propagation waits for every model frame); with `wait`, once every model frame exists (decision 0015 item 6) |
 | `prompt.points` | frame, obj, points, labels | mask preview for that frame |
 | `prompt.box` | frame, obj, box | mask preview |
 | `prompt.concept` | frame, text, score threshold | new obj ids with previews |

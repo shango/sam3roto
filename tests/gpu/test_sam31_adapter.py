@@ -257,7 +257,7 @@ def test_engine_first_windows_continue_the_prompt_session(
     assert proj.add_object("person").id == "obj_0001"
     proj.save(folder)
     eng = Engine(adapter, lambda m: None, chunk_len=40)
-    eng.session_open(P.SessionOpen(project=str(folder)))
+    eng.session_open(P.SessionOpen(project=str(folder), wait=True))
     f0 = mf.first + 30
     plate_pts = [(x / mf.scale, y / mf.scale) for x, y in PERSON]
     for x, y in plate_pts:

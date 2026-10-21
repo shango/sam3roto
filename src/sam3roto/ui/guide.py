@@ -115,6 +115,13 @@ def next_step(s: GuideState) -> Guide:
         done, total = s.job_frames
         count = f": {done}/{total} frames" if total else ""
         what = f"Tracking {s.selected}" if s.selected else "Tracking every object"
+        built, frames = s.frames
+        if built < frames and not done:  # decision 0015 item 6: it waits for every frame
+            text = (
+                f"{what} {DIRECTION_WORDS.get(s.job, s.job)} starts once the frames SAM sees "
+                f"are made ({built}/{frames}). Esc cancels."
+            )
+            return Guide(WORKING, text, ("cancel",))
         text = f"{what} {DIRECTION_WORDS.get(s.job, s.job)}{count}."
         return Guide(WORKING, f"{text} Esc stops and keeps the finished frames.", ("cancel",))
     if s.problem:

@@ -19,7 +19,7 @@ from sam3roto.core import weights as W
 from sam3roto.core.project import Project
 from sam3roto.ui import load_time
 from sam3roto.ui.guide import DONE, INFO, PROBLEM, WORKING, GuideState, next_step
-from sam3roto.ui.main_window import MainWindow
+from sam3roto.ui.main_window import STARTING, MainWindow
 from sam3roto.ui.new_project import NewProjectDialog
 from sam3roto.ui.preflight import Checks, PreflightPanel
 from sam3roto.ui.weights import WeightsDialog
@@ -229,6 +229,32 @@ def test_the_third_correction_click_brings_the_hint(
     win.go_to(FIRST + 3)  # another frame has none of them
     wait_until(lambda: win.frame == FIRST + 3)
     assert "one or two clicks" not in _guide(win)[1]
+    win.close()
+
+
+def test_clicks_work_while_the_frames_sam_sees_are_made(
+    qapp: QApplication, fake_engine_args: list[str], ui_project: Path, wait_until: Any
+) -> None:
+    """Decision 0015 item 6 (the owner, M2 exit test: "until the green bar finishes,
+    clicking has no effect"): the shot opens once the frame on screen is made; a click there
+    shows its mask while the rest are made; tracking waits for them and says so."""
+    args = [*fake_engine_args, "--frame-pass-delay", "0.5"]  # 8 frames one at a time: 4 s
+    win = _window(args, ui_project, wait_until)
+    assert win._building() and not win.job_bar.isHidden()
+    win.pick_tool("add_point")
+    win.go_to(FIRST)
+    _click(win, *_center(FIRST))
+    wait_until(lambda: win.undo.count() == 1 and win._pending == 0)
+    obj = win.selected_obj
+    assert obj is not None and win.mask_states[obj][FIRST][0] > 0
+    assert win._building()
+    win.propagate("fwd")
+    wait_until(lambda: win.job not in (None, STARTING))
+    if win._building():  # usually: the frames take 4 s
+        assert "starts once the frames SAM sees are made" in _guide(win)[1]
+    wait_until(lambda: win.job is None and win.undo.count() == 2)
+    assert not win._building() and win.job_bar.isHidden()
+    wait_until(lambda: "tracked on 8 frames" in _guide(win)[1])
     win.close()
 
 

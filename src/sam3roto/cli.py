@@ -124,7 +124,7 @@ def segment(a: argparse.Namespace) -> int:
 
     eng = spawn_engine(on_notify, _engine_args(a))
     try:
-        opened = eng.client.call("session.open", {"project": str(folder)})
+        opened = eng.client.call("session.open", {"project": str(folder), "wait": True})
         print(f"session: {opened['frame_count']} frames, model size {opened['model_size']}")
         for obj, clicks, box in prompt_groups(a.prompts):
             if (clicks or box) and obj is None:

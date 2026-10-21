@@ -128,7 +128,10 @@ def window(mf: ModelFrames, lo: int, hi: int) -> Path:
                 os.link(mf.path(f), dst)
             except OSError:
                 dst.write_bytes(mf.path(f).read_bytes())
-    write_json_atomic(out / "frames.json", {"first": lo, "count": hi - lo + 1})
+    # `shot_first`: a window can open before the shot's meta.json exists (0015 item 6).
+    write_json_atomic(
+        out / "frames.json", {"first": lo, "count": hi - lo + 1, "shot_first": mf.first}
+    )
     return out
 
 

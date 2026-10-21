@@ -1,6 +1,6 @@
 # 0017: A prompt's mask is its frame tracked from its own memory
 
-Date: 2026-10-21 (session 21). Status: **built for the owner's test** (session 21, branch `m2-ui-shell`); not yet accepted. It changes the masks stored for prompted frames (PRD 7 anchors), not a file format or the PRD.
+Date: 2026-10-21 (session 21). Status: **accepted by the owner 2026-10-21** after trying it ("Working well"). Built in session 21 (branch `m2-ui-shell`). It changes the masks stored for prompted frames (PRD 7 anchors), not a file format or the PRD.
 
 ## Problem
 

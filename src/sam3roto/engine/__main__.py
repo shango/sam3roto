@@ -47,6 +47,9 @@ def main(argv: list[str] | None = None) -> int:
         choices=("process", "thread"),
         help="where the plate cache pass runs (default: process for sam3, thread for fake)",
     )
+    ap.add_argument(
+        "--frame-pass-delay", type=float, default=0.0, help="tests: seconds per plate frame"
+    )
     a = ap.parse_args(argv)
     if a.preflight:
         from sam3roto.engine.preflight import report
@@ -67,6 +70,7 @@ def main(argv: list[str] | None = None) -> int:
         channel.send,
         settings=settings,
         frame_pass=frame_pass,
+        frame_delay=a.frame_pass_delay,
         own_output=True,
     )
     if a.chunk_len is not None:  # outside PRF-R02's range for short synthetic shots

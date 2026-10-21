@@ -1,6 +1,6 @@
 """Decision 0015 item 2 (FR-COL-03, FR-COL-04, PRD 8 `cache/`): one pass over the plate makes
-SAM's model frames, byte for byte as before, and the viewer's proxies; it resumes, and runs in
-a child process that stops with its parent."""
+SAM's model frames, byte for byte as before, and the viewer's proxies; it resumes, makes a
+frame asked for next (item 6), and runs in a child process that stops with its parent."""
 
 from pathlib import Path
 from typing import Any
@@ -14,7 +14,15 @@ from sam3roto.io.display import DisplayTransform
 from sam3roto.io.exr import read_rgb
 from sam3roto.io.model_frames import JPEG_PARAMS, ModelFrames
 from sam3roto.io.model_input import apply_lut, model_lut, model_scale
-from sam3roto.io.plate_cache import PassJob, PassProcess, order, proxy_folder, proxy_path, run
+from sam3roto.io.plate_cache import (
+    PassJob,
+    PassProcess,
+    model_frames_of,
+    order,
+    proxy_folder,
+    proxy_path,
+    run,
+)
 from sam3roto.io.sequence import scan
 
 PLATE = "plate/plate.####.exr"
@@ -135,6 +143,34 @@ def test_a_stopped_pass_resumes_where_it_left_off(ui_shot: Path, tmp_path: Path)
             a = (tmp_path / name / f"{f:05d}.jpg").read_bytes()
             assert a == (full / name / f"{f:05d}.jpg").read_bytes()
     assert _collect(job) == [{"model_ready": True}]  # nothing left to do
+
+
+def test_a_frame_asked_for_goes_next(ui_shot: Path, tmp_path: Path) -> None:
+    """Decision 0015 item 6: a click ahead of the pass has its frame made next."""
+    asked = [[1007, 1003]]
+    events: list[dict[str, Any]] = []
+    job = _job(ui_shot, tmp_path, start=1001, workers=1)
+    run(job, events.append, urgent=lambda: asked.pop() if asked else [])
+    got = [e["frame"] for e in events if "frame" in e]
+    assert got == [1007, 1003, 1001, 1002, 1004, 1005, 1006, 1008]
+    assert {"model_ready": True} in events
+
+
+def test_model_frames_of_a_job_before_any_exists(ui_shot: Path, tmp_path: Path) -> None:
+    """What the engine answers `session.open` with before the pass has finished."""
+    job = _job(ui_shot, tmp_path, long_edge=128)
+    before = model_frames_of(job)
+    _collect(job)
+    assert before == ModelFrames.load(tmp_path / "model")
+
+
+def test_pass_process_makes_a_frame_asked_for_next(ui_shot: Path, tmp_path: Path) -> None:
+    """The child takes frames to make next from its stdin (one at a time with `delay`)."""
+    proc = PassProcess(_job(ui_shot, tmp_path, delay=0.2))
+    proc.prioritize(1008)
+    got = [e["frame"] for e in proc if "frame" in e]
+    assert sorted(got) == list(range(1001, 1009))
+    assert got.index(1008) <= 2, got  # in order it comes last
 
 
 def test_proxies_for_a_project_whose_model_frames_exist(ui_shot: Path, tmp_path: Path) -> None:

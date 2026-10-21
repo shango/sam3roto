@@ -47,6 +47,9 @@ class SessionOpen(BaseModel):
     # PRD 12: the engine process's output goes to this file from now on (the project's
     # `logs/engine.log`; one started before any project wrote to the app's logs).
     log: str | None = None
+    # Decision 0015 item 6: the reply comes once the frame on screen exists, so prompts
+    # work while the pass makes the rest; `wait` (the CLI) waits for every model frame.
+    wait: bool = False
 
 
 class PromptPoints(BaseModel):

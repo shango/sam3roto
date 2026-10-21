@@ -112,8 +112,11 @@ class FakeSamAdapter:
         meta = frames_dir / "frames.json"
         self.first = 0
         if meta.exists():
-            shot_first = json.loads((frames_dir.parent / "meta.json").read_text())["first"]
-            self.first = json.loads(meta.read_text())["first"] - shot_first
+            win = json.loads(meta.read_text())
+            shot_first = win.get("shot_first")
+            if shot_first is None:  # a window folder from before shot_first
+                shot_first = json.loads((frames_dir.parent / "meta.json").read_text())["first"]
+            self.first = win["first"] - shot_first
         self.opened.append((self.first, frame_count))
         self.objs.clear()
         self.gt_objs.clear()

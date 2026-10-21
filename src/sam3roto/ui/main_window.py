@@ -698,7 +698,8 @@ class MainWindow(QMainWindow):
         """`why`: "open" (a project opened), "restart" (after an engine loss) or "recolor"
         (new model frames after a Color tab change). Only a fresh open discards undone jobs;
         otherwise the undo stack lives on and its undone steps can still be redone."""
-        self._end_job()
+        if not self._building():  # the frames SAM sees can still be coming (0015 item 6)
+            self._end_job()
         if why == "recolor":
             self._recoloring = False
         if err is not None:
@@ -726,10 +727,13 @@ class MainWindow(QMainWindow):
             self._engine_call("job.discard", {"all_undone": True})
         self._update_actions()
         if self.loader is not None and self.folder is not None:
-            th = result["transform_hash"]
-            self.loader.set_model_frames(
-                ModelFrames.load(self.folder / "cache" / "model_frames" / th)
+            # From the reply: the pass may still be making them (decision 0015 item 6).
+            width, height = result["model_size"]
+            folder = self.folder / "cache" / "model_frames" / result["transform_hash"]
+            mf = ModelFrames(
+                folder, result["first"], result["frame_count"], result["scale"], width, height
             )
+            self.loader.set_model_frames(mf)
             self.act_model_view.setEnabled(True)
             if self.view_kind() == MODEL:
                 self._show_frame()
@@ -1014,8 +1018,15 @@ class MainWindow(QMainWindow):
                 self.viewer.show_image(img, self._image_area(PLATE))
 
     def _frame_failed(self, kind: str, frame: int, why: str) -> None:
+        if kind == MODEL and self._building():
+            return  # not made yet: shown when its progress comes in
         if frame == self.frame and kind == self.view_kind():
             self.statusBar().showMessage(f"Frame {frame}: {why}", 5000)
+
+    def _building(self) -> bool:
+        """The plate cache pass is still making the frames SAM sees (decision 0015 item 6)."""
+        done, total = self._frames_built
+        return done < total
 
     def _show_hover(self, x: float, y: float) -> None:
         self.hover_label.setText(f"x {x + 0.5:.0f}  y {y + 0.5:.0f}" if self.project else "")
@@ -1033,6 +1044,8 @@ class MainWindow(QMainWindow):
         elif method == "progress":
             if params.get("job") != "build_frames" and self.job in (STARTING, params.get("job")):
                 self._job_frames = max(self._job_frames, int(params["done"]))
+            elif params.get("frame") == self.frame and self.view_kind() == MODEL:
+                self._show_frame()  # SAM's frame on screen was just made
             self._show_job(params)
         elif method == "job_done":
             self._job_done(params)
@@ -1042,6 +1055,10 @@ class MainWindow(QMainWindow):
     def _show_job(self, p: dict[str, Any]) -> None:
         if p.get("job") == "build_frames":
             self._frames_built = (int(p["done"]), int(p["total"]))
+            if self.session is not None and not self._building() and self.job is None:
+                self._end_job()  # the last frame SAM sees; the shot was open before it
+                self._update_guide()
+                return
         else:
             self._job_total = int(p["total"])
         self._update_guide()

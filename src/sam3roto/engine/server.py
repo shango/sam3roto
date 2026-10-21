@@ -32,6 +32,8 @@ from sam3roto.io.plate_cache import (
     PassJob,
     PassProcess,
     PassThread,
+    model_frames_of,
+    order,
     proxy_folder,
 )
 from sam3roto.perf.schema import control, for_mode, keys_for, unavailable
@@ -85,6 +87,56 @@ class _Leg:
     done: bool = False
 
 
+class _Frames:
+    """The open session's model frames while the plate cache pass makes them (decision 0015
+    item 6): the pass's report thread adds each one; requests wait for those they need."""
+
+    def __init__(self, mf: ModelFrames, have: set[int]) -> None:
+        self.mf = mf
+        self.have = have
+        self.complete = len(have) == mf.count
+        self.error: str | None = None
+        self.cv = threading.Condition()
+
+    def add(self, frame: int) -> None:
+        with self.cv:
+            self.have.add(frame)
+            self.cv.notify_all()
+
+    def finish(self) -> None:
+        with self.cv:
+            self.complete = True
+            self.cv.notify_all()
+
+    def fail(self, why: str) -> None:
+        with self.cv:
+            self.error = why
+            self.cv.notify_all()
+
+    def ready(self, frame: int | None = None) -> bool:
+        """`frame` exists; with None, every frame."""
+        return self.complete or (frame is not None and frame in self.have)
+
+    def wait(self, frame: int | None = None, cancelled: Callable[[], bool] = lambda: False) -> None:
+        with self.cv:
+            while not self.ready(frame):
+                if self.error is not None:
+                    raise RpcError("E_INTERNAL", f"could not cache the plate: {self.error}")
+                if cancelled():
+                    raise Cancelled
+                self.cv.wait(0.2)
+
+    def around(self, frame: int, lo: int, hi: int) -> tuple[int, int]:
+        """The frames that exist next to `frame` without a gap, inside lo..hi."""
+        with self.cv:
+            a = b = frame
+            while a > lo and a - 1 in self.have:
+                a -= 1
+            while b < hi and b + 1 in self.have:
+                b += 1
+        return a, b
+
+
 class Engine:
     def __init__(
         self,
@@ -96,16 +148,19 @@ class Engine:
         settings: Mapping[str, Any] | None = None,
         frame_pass: str = "thread",
         own_output: bool = False,
+        frame_delay: float = 0.0,
     ) -> None:
         """`settings` are `sam3roto.perf` values (PERFORMANCE 10); the explicit
         arguments are the older way to set the same three and lose to `settings`.
         `frame_pass`: where the plate cache pass runs, "process" with SAM 3.1 (its load
         must not wait for the Python lock) or "thread". `own_output`: this process is the
         engine (`python -m sam3roto.engine`), so `session.open`'s `log` moves its output;
-        an Engine inside the CLI or a test leaves the process's output alone."""
+        an Engine inside the CLI or a test leaves the process's output alone. `frame_delay`
+        (tests) slows the pass by that many seconds a frame."""
         self.adapter = adapter
         self.send = send
         self.frame_pass = frame_pass
+        self.frame_delay = frame_delay
         self.own_output = own_output
         self._log: Path | None = None  # where `session.open` last sent the output
         self._pass: PassProcess | PassThread | None = None
@@ -134,7 +189,9 @@ class Engine:
         self.project: Project | None = None
         self.store: MaskStore | None = None
         self.mf: ModelFrames | None = None
+        self.frames: _Frames | None = None  # which model frames exist yet
         self.session: tuple[int, int] | None = None  # plate frames lo..hi
+        self.partial = False  # the session holds only the frames made so far (0015 item 6)
         self.seeded: set[str] = set()  # objects the open session knows
 
     # Helpers --------------------------------------------------------------
@@ -165,20 +222,33 @@ class Engine:
             self.adapter.close()
         self.session = None
         self.seeded.clear()
+        self.partial = False
         self.adapter.open(model_frames.window(mf, lo, hi), hi - lo + 1)
         self.session = (lo, hi)
 
-    def _session_for(self, frame: int) -> None:
-        """Open a session containing `frame` (the whole shot if it fits in one chunk)."""
+    def _session_for(self, frame: int) -> tuple[int, int]:
+        """Open a session containing `frame` (the whole shot if it fits in one chunk) and
+        return its range. While the model frames are still being made, only those around
+        `frame` (decision 0015 item 6); `frame` itself goes next if the pass has not made it
+        yet."""
         _, _, mf = self._need_session()
         first, last = mf.first, mf.first + mf.count - 1
         if not first <= frame <= last:
             raise RpcError("E_PARAMS", f"frame {frame} outside {first}-{last}")
         if self.session is not None and self.session[0] <= frame <= self.session[1]:
-            return
-        lo = max(first, frame - self.chunk_len // 2)
-        hi = min(last, lo + self.chunk_len - 1)
-        self._ensure_session(max(first, hi - self.chunk_len + 1), hi)
+            return self.session
+        hi = min(last, max(first, frame - self.chunk_len // 2) + self.chunk_len - 1)
+        lo = max(first, hi - self.chunk_len + 1)
+        want = (lo, hi)
+        assert self.frames is not None
+        if not self.frames.ready(frame) and self._pass is not None:
+            self._pass.prioritize(frame)
+        self.frames.wait(frame)
+        if not self.frames.ready():
+            lo, hi = self.frames.around(frame, lo, hi)
+        self._ensure_session(lo, hi)
+        self.partial = (lo, hi) != want
+        return lo, hi
 
     def _idx(self, frame: int) -> int:
         assert self.session is not None
@@ -346,10 +416,12 @@ class Engine:
             start=p.frame,
             lo=p.in_frame,
             hi=p.out_frame,
+            delay=self.frame_delay,
         )
         self.job = "build_frames"
-        mf = self._cache_plate(job)
+        self.frames = self._cache_plate(job, p.wait)
         self.job = None
+        mf = self.frames.mf
         self.folder, self.project, self.mf = folder, proj, mf
         self.settings["long_edge"] = proj.color.long_edge  # what the frames really use
         self.store = MaskStore(folder / "masks.sqlite")
@@ -361,55 +433,51 @@ class Engine:
             "transform_hash": th,
         }
 
-    def _cache_plate(self, job: PassJob) -> ModelFrames:
+    def _cache_plate(self, job: PassJob, wait: bool) -> _Frames:
         """Decision 0015 item 2: one pass over the plate, in a child process, makes the model
-        frames and the viewer's proxies. Returns once every model frame exists; proxies still
-        being made are reported as `cached` from a thread until the pass ends or the session
-        closes."""
+        frames and the viewer's proxies, reported from a thread (`progress` per model frame,
+        `cached` per proxy) until the pass ends or the session closes. Returns once the frame
+        on screen exists, so clicks work while the rest is made (item 6); with `wait`, once
+        every model frame exists."""
+        model_dir = Path(job.model_dir)
+        mf = ModelFrames.load(model_dir) or model_frames_of(job)
+        shot = range(mf.first, mf.first + mf.count)
+        complete = (model_dir / "meta.json").exists()
+        frames = _Frames(mf, set(shot) if complete else {f for f in shot if mf.path(f).exists()})
         runner = PassProcess(job) if self.frame_pass == "process" else PassThread(job)
         self._pass = runner
-        events = iter(runner)
-        total = job.last - job.first + 1
-        model_dir = Path(job.model_dir)
-        have = total if (model_dir / "meta.json").exists() else len(list(model_dir.glob("*.jpg")))
 
-        def forward(event: dict[str, Any]) -> bool:
-            """Notify one report; True once the model frames are complete."""
-            nonlocal have
+        def forward(event: dict[str, Any]) -> None:
             if "error" in event:
-                raise RpcError("E_INTERNAL", f"could not cache the plate: {event['error']}")
+                if frames.complete:  # proxies only: the viewer reads the EXRs instead
+                    log.warning("viewer proxies: %s", event["error"])
+                else:
+                    log.error("model frames: %s", event["error"])
+                    frames.fail(event["error"])
             if event.get("proxy"):
                 self.notify("cached", frame=event["frame"])
-            if event.get("model"):
-                have += 1
+            if event.get("model"):  # announced before a request waiting for it goes on
                 self.notify(
                     "progress",
                     job="build_frames",
                     frame=event["frame"],
-                    done=have,
-                    total=total,
+                    done=len(frames.have) + 1,
+                    total=mf.count,
                     fps=0.0,
                 )
-            return bool(event.get("model_ready"))
+                frames.add(event["frame"])
+            if event.get("model_ready"):
+                frames.finish()
 
-        for event in events:
-            if forward(event):
-                break
-        else:
-            raise RpcError("E_INTERNAL", "the plate cache pass stopped before the model frames")
+        def report() -> None:
+            for event in runner:
+                forward(event)
+            if not frames.complete and frames.error is None:
+                frames.fail("the plate cache pass stopped before the model frames")
 
-        def rest() -> None:
-            try:
-                for event in events:
-                    forward(event)
-            except RpcError as e:  # proxies only: the session is open, the viewer reads EXRs
-                log.warning("viewer proxies: %s", e.message)
-
-        threading.Thread(target=rest, name="plate-cache-reports", daemon=True).start()
-        mf = ModelFrames.load(model_dir)
-        if mf is None:
-            raise RpcError("E_INTERNAL", f"model frames incomplete in {model_dir}")
-        return mf
+        threading.Thread(target=report, name="plate-cache-reports", daemon=True).start()
+        frames.wait(None if wait else order(job.first, job.last, job.start, job.lo, job.hi)[0])
+        return frames
 
     def session_close(self) -> dict[str, Any]:
         if self._pass is not None:
@@ -420,8 +488,9 @@ class Engine:
         if self.store is not None:
             self.store.close()
         self.session = None
+        self.partial = False
         self.seeded.clear()
-        self.folder = self.project = self.store = self.mf = None
+        self.folder = self.project = self.store = self.mf = self.frames = None
         return {}
 
     def session_mark_stale(self) -> dict[str, Any]:
@@ -470,7 +539,7 @@ class Engine:
         x0, y0, x1, y1 = (v * mf.scale for v in box)
         return self.adapter.add_box(self._idx(frame), obj, (x0, y0, x1, y1))
 
-    def _pick_up(self, obj: str, frame: int, kind: str) -> None:
+    def _pick_up(self, obj: str, frame: int | None = None, kind: str = "") -> None:
         """Before a prompt on an object the open session does not hold (a new engine, an
         undo or redo, a new session): replay its active clicks and boxes inside the session
         from the prompt log, writing nothing, so SAM holds what it held before (decision
@@ -655,6 +724,11 @@ class Engine:
         status, err = "ok", None
         progress = {"done": 0, "total": sum(abs(e - s) for s, e in legs), "t0": time.monotonic()}
         try:
+            assert self.frames is not None  # decision 0015 item 6: every model frame first
+            self.frames.wait(cancelled=lambda: job in self.cancelled)
+            progress["t0"] = time.monotonic()
+            if self.partial:
+                self._whole_session(p.start, objs)
             runs = [self._leg(s, e, objs, anchors, progress) for s, e in legs if s != e and objs]
             runs = [r for r in runs if r is not None]
             # Decision 0010 item 2: a leg that starts inside the open session (the one the
@@ -677,6 +751,24 @@ class Engine:
             self.cancelled.discard(job)
             self.job = None
         self.notify("job_done", job=job, status=status, error=err)
+
+    def _whole_session(self, start: int, objs: list[str]) -> None:
+        """A session opened while the model frames were being made holds only those around
+        its last prompt (decision 0015 item 6). A propagation gets the full window at its
+        start instead, with the artist's prompts there replayed, so its first window
+        continues from them (decision 0010 item 2) rather than from the stored masks."""
+        self.adapter.close()
+        self.session = None
+        self.seeded.clear()
+        lo, hi = self._session_for(start)
+        prompted = {
+            p.obj
+            for p in self._prompts().active()
+            if p.kind in CLICK_PROMPTS and lo <= p.frame <= hi
+        }
+        for o in objs:
+            if o in prompted:
+                self._pick_up(o)
 
     def _leg(
         self,
