@@ -126,6 +126,10 @@ def spawn_engine(
     cmd = [sys.executable, "-m", "sam3roto.engine", "--address", address, "--family", family]
     cmd += ["--authkey", authkey, *(engine_args or [])]
     out = open(log_file, "ab") if log_file else subprocess.DEVNULL
-    proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT)
+    try:
+        proc = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT)
+    finally:
+        if not isinstance(out, int):
+            out.close()  # the engine has its own copy
     channel = connect(address, family, authkey, alive=lambda: proc.poll() is None)
     return EngineProcess(proc, EngineClient(channel, on_notify))

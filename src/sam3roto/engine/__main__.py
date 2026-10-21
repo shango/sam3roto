@@ -63,7 +63,11 @@ def main(argv: list[str] | None = None) -> int:
     settings = json.loads(a.settings)
     frame_pass = a.frame_pass or ("thread" if a.adapter == "fake" else "process")
     engine = Engine(
-        make_adapter(a, settings), channel.send, settings=settings, frame_pass=frame_pass
+        make_adapter(a, settings),
+        channel.send,
+        settings=settings,
+        frame_pass=frame_pass,
+        own_output=True,
     )
     if a.chunk_len is not None:  # outside PRF-R02's range for short synthetic shots
         engine.chunk_len = engine.settings["chunk_len"] = a.chunk_len

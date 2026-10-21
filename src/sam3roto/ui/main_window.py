@@ -676,7 +676,9 @@ class MainWindow(QMainWindow):
 
     def _session_params(self) -> dict[str, Any]:
         """session.open: the plate cache pass makes the frame on screen first, then in to
-        out, with the viewer's proxies (decision 0015 item 2)."""
+        out, with the viewer's proxies (decision 0015 item 2). The engine logs into the
+        project from then on (PRD 12), also one started before any project was open."""
+        assert self.folder is not None
         lo, hi = self.in_out()
         return {
             "project": str(self.folder),
@@ -684,6 +686,7 @@ class MainWindow(QMainWindow):
             "in_frame": lo,
             "out_frame": hi,
             "proxy": self._proxy,
+            "log": str(self.folder / "logs" / "engine.log"),
         }
 
     def _cached_found(self, frames: Any, err: BaseException | None) -> None:

@@ -196,6 +196,25 @@ def test_engine_starts_before_a_project_and_takes_its_settings(
     win.close()
 
 
+def test_an_engine_started_at_launch_logs_into_the_project_it_opens(
+    fake_engine_args: list[str], ui_project: Path, wait_until: Any
+) -> None:
+    """PRD 12 (logs per project in `logs/`) with decision 0015 item 4: the engine writes to
+    the app's log until a project opens, then to the project's `logs/engine.log`."""
+    win = MainWindow(fake_engine_args)
+    win.start_engine()
+    bridge = win.bridge
+    assert bridge is not None and bridge.log_file is not None
+    app_log = bridge.log_file
+    wait_until(lambda: bridge.running)
+    win.open_project(ui_project)
+    wait_until(lambda: win.session is not None)
+    proj_log = ui_project / "logs" / "engine.log"
+    wait_until(lambda: proj_log.exists() and "session open" in proj_log.read_text())
+    assert f"engine log continues in {proj_log}" in app_log.read_text()
+    win.close()
+
+
 def test_a_project_needing_a_restart_setting_gets_a_new_engine(
     fake_engine_args: list[str], ui_project: Path, wait_until: Any
 ) -> None:

@@ -44,6 +44,9 @@ class SessionOpen(BaseModel):
     in_frame: int | None = None
     out_frame: int | None = None
     proxy: Literal["full", "half", "quarter"] | None = None
+    # PRD 12: the engine process's output goes to this file from now on (the project's
+    # `logs/engine.log`; one started before any project wrote to the app's logs).
+    log: str | None = None
 
 
 class PromptPoints(BaseModel):

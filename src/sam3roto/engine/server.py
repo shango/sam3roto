@@ -23,6 +23,7 @@ from sam3roto.core.project import Project, project_folder
 from sam3roto.core.prompts import PromptLog
 from sam3roto.engine.adapter import AdapterOOM, Direction, MaskResult, SamAdapter
 from sam3roto.engine.chunking import OVERLAP, plan_windows
+from sam3roto.engine.logfile import redirect_output
 from sam3roto.io import model_frames
 from sam3roto.io.model_frames import ModelFrames
 from sam3roto.io.model_input import ColorParams, transform_hash
@@ -94,14 +95,19 @@ class Engine:
         store_logits: bool = True,
         settings: Mapping[str, Any] | None = None,
         frame_pass: str = "thread",
+        own_output: bool = False,
     ) -> None:
         """`settings` are `sam3roto.perf` values (PERFORMANCE 10); the explicit
         arguments are the older way to set the same three and lose to `settings`.
         `frame_pass`: where the plate cache pass runs, "process" with SAM 3.1 (its load
-        must not wait for the Python lock) or "thread"."""
+        must not wait for the Python lock) or "thread". `own_output`: this process is the
+        engine (`python -m sam3roto.engine`), so `session.open`'s `log` moves its output;
+        an Engine inside the CLI or a test leaves the process's output alone."""
         self.adapter = adapter
         self.send = send
         self.frame_pass = frame_pass
+        self.own_output = own_output
+        self._log: Path | None = None  # where `session.open` last sent the output
         self._pass: PassProcess | PassThread | None = None
         base = {c.key: c.default for c in for_mode("roto") if c.key in ENGINE_KEYS}
         base |= {
@@ -302,9 +308,20 @@ class Engine:
     def status(self) -> dict[str, Any]:
         return {**self.adapter.info(), "busy": self.busy, "job": self.job}
 
+    def _log_to(self, path: Path) -> None:
+        """PRD 12: from here on the engine writes to the project's `logs/engine.log`."""
+        if path == self._log:
+            return
+        log.info("engine log continues in %s", path)
+        redirect_output(path)
+        self._log = path
+
     def session_open(self, p: P.SessionOpen) -> dict[str, Any]:
         self.session_close()
         folder = project_folder(Path(p.project))  # the folder or its .s3r file
+        if p.log and self.own_output:
+            self._log_to(Path(p.log))
+        log.info("session open: %s", folder)
         proj = Project.load(folder)
         if proj.color.gain is None:
             raise RpcError("E_SESSION", "project has no exposure gain; create it with the app")
