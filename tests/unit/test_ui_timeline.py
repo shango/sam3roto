@@ -20,6 +20,7 @@ from sam3roto.ui.timeline import (
     TRACKED,
     Strip,
     Timeline,
+    runs,
     strip_states,
 )
 
@@ -30,6 +31,36 @@ def test_strip_states_from_the_store() -> None:
         2: EMPTY,
         3: STALE,
     }
+
+
+def test_runs_join_consecutive_frames_in_one_state() -> None:
+    """NFR-01: a strip paints a rectangle per run, not per frame."""
+    state = {5: TRACKED, 1: TRACKED, 2: TRACKED, 3: EMPTY, 7: TRACKED, 8: STALE, 9: STALE}
+    assert runs(state) == [
+        (1, 2, TRACKED),
+        (3, 3, EMPTY),
+        (5, 5, TRACKED),  # 4 has no mask: a new run after the gap
+        (7, 7, TRACKED),
+        (8, 9, STALE),
+    ]
+    assert runs({}) == []
+
+
+def test_strips_paint_each_frame_in_its_state(qapp: QApplication) -> None:
+    """Runs give the same picture as one cell per frame: every frame's cell shows its
+    state, gaps show the strip background, frames outside the shot are left out."""
+    tl = Timeline()
+    tl.resize(1000, 80)  # 10 px per frame
+    tl.set_shot(1001, 1100)
+    state = {f: TRACKED for f in range(990, 1040)}  # starts before the shot
+    state |= {f: EMPTY for f in range(1040, 1050)} | {f: STALE for f in range(1060, 1101)}
+    tl.set_strips([Strip("obj_0001", "car", "#ff0000", state)])
+    img = tl.grab().toImage()
+    y = RULER_H + GAP + STRIP_H // 2
+    want = {TRACKED: "#ff0000", EMPTY: "#3c3c3c", STALE: "#8a8a8a", None: "#262626"}
+    for f in range(1001, 1101):
+        x = round(tl.x_of(f) + 3)  # off the playhead at the cell centre of 1001
+        assert img.pixelColor(x, y).name() == want[state.get(f)], f
 
 
 def test_timeline_maps_frames_and_clamps_the_range(qapp: QApplication) -> None:

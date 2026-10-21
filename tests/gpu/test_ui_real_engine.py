@@ -5,7 +5,9 @@ clicks on the person, propagate forward inside in/out, a correction click on a p
 frame (the headrest at the person's shoulder joins the matte), undo and redo. A fresh
 project from the ELOT0191 plate in `tmp_path`, reusing the plate project's model frames
 (same plate and colour settings, so the same transform hash). Prints prompt latency
-(NFR-03) and the longest UI event-loop stall (NFR-01).
+(NFR-03) and the longest UI event-loop stall (NFR-01). The watchdog counts only the app's
+work: the test's own reads and checks on the UI thread (summing 30 masks takes about
+45 ms) end with `stalls.skip()`, right before the next action on the window.
 """
 
 import shutil
@@ -99,8 +101,8 @@ def test_artist_cuts_out_the_person_with_a_correction(
         latencies.append(time.perf_counter() - t0)
     _settle(win, wait_until)
     start = _mask(project, 1001)
-    stalls.skip()
     assert start is not None and start.mask.sum() > 100_000
+    stalls.skip()
 
     # Propagate forward inside in/out.
     win.timeline.set_range(1001, 1030)
@@ -111,44 +113,43 @@ def test_artist_cuts_out_the_person_with_a_correction(
     fps = 29 / (time.perf_counter() - t0)
     _settle(win, wait_until)
     tracked = {f: _mask(project, f) for f in range(1001, 1031)}
-    stalls.skip()
     assert all(r is not None and r.mask.sum() > 100_000 for r in tracked.values())
     assert win.undo.count() == 4 and win.undo.undoText() == "Track forward"
 
     # A correction on a propagated frame, seeded from the mask on screen (decision 0012
     # item 3; a click from SAM's memory alone starts from nothing, plates/m2/s15).
-    win.go_to(1026)
     before = tracked[1026]
     assert before is not None
     hx, hy = HEADREST
     assert not before.mask[round(hy), round(hx)]
+    stalls.skip()
+    win.go_to(1026)
     t0 = time.perf_counter()
     _click(win, hx / scale, hy / scale)
     wait_until(lambda: win.undo.count() == 5)
     fix_s = time.perf_counter() - t0
     _settle(win, wait_until)
     fixed = _mask(project, 1026)
-    stalls.skip()
     assert fixed is not None and fixed.version == 2
     assert fixed.mask[round(hy), round(hx)]  # the headrest joined
     yy, xx = np.mgrid[: before.mask.shape[0], : before.mask.shape[1]]
     far = (xx - hx) ** 2 + (yy - hy) ** 2 > 150**2
     kept = mask_iou(fixed.mask & far, before.mask & far)
-    stalls.skip()
     assert kept > 0.9, kept
+    stalls.skip()
 
     # Undo and redo the correction.
     win.act_undo.trigger()
     _settle(win, wait_until)
     back = _mask(project, 1026)
-    stalls.skip()
     assert back is not None and back.version == before.version
+    stalls.skip()
     win.act_redo.trigger()
     _settle(win, wait_until)
+    stalls.stop()
     again = _mask(project, 1026)
     assert again is not None and again.version == fixed.version
     np.testing.assert_array_equal(again.mask, fixed.mask)
-    stalls.stop()
     print(
         f"first prompt (model load) {first:.1f} s; later clicks "
         f"{', '.join(f'{s:.2f}' for s in latencies)} s; correction {fix_s:.2f} s; "

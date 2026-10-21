@@ -32,3 +32,17 @@ def test_a_slow_handler_is_caught_with_its_stack(qapp: QApplication, wait_until:
         qapp.processEvents()
     assert len(wd.stalls) == 1
     wd.stop()
+
+
+def test_a_stall_is_measured_to_the_millisecond(qapp: QApplication) -> None:
+    """A 118 ms handler reads as 118 ms, not as 109 or 125 (Windows `time.monotonic` moves
+    in 15.6 ms steps), so a stall just under the limit is not reported over it. The loop
+    below runs events without sleeping (`wait_until` sleeps 5 ms between passes)."""
+    wd = Watchdog()
+    QTimer.singleShot(20, lambda: time.sleep(0.118))
+    end = time.perf_counter() + 5
+    while not wd.stalls and time.perf_counter() < end:
+        qapp.processEvents()
+    (stall,) = wd.stalls
+    assert 117 <= stall.ms <= 122, stall.ms  # the handler, plus at most a tick late
+    wd.stop()

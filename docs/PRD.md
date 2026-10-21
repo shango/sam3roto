@@ -121,7 +121,7 @@ The engine starts as a child process when a project opens and is restarted autom
 | Package | Owns | May import |
 | --- | --- | --- |
 | `sam3roto.core` | Project model, prompt log, object model, IDs, schema versions | stdlib, numpy |
-| `sam3roto.store` | `masks.sqlite`, RLE encode/decode, versioning | core, pycocotools |
+| `sam3roto.store` | `masks.sqlite`, RLE encode (pycocotools) and decode (numpy, so the UI's mask readers leave the GIL free, NFR-01), versioning | core, pycocotools |
 | `sam3roto.io` | EXR read/write (OIIO), model-input transform, display transform (OCIO), frame caches | core |
 | `sam3roto.engine` | Process entry, RPC server, SAM 3.1 wrapper, chunking | core, store, io, torch, sam3 |
 | `sam3roto.rpc` | Message schemas (pydantic), client and server transport | core |

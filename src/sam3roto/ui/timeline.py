@@ -5,6 +5,11 @@ Strip states per frame: tracked (a mask with pixels), empty (a mask with none), 
 before a colour change, FR-COL-02), none (no mask yet); anchors (user prompts, FR-SEG-06) and
 needs-key frames (the spline drift guard) are marks on top. Clicking a strip selects its
 object and jumps to the frame; dragging on the ruler scrubs; the in/out handles drag.
+
+A strip paints one rectangle per run of frames in one state, not one per frame (NFR-01):
+each Qt call hands the GIL back and forth, and while the mask readers are busy (after a
+propagation, during playback) a paint of 4 strips x 240 frames took 42 to 67 ms instead of
+3 ms; the timeline repaints at every frame step.
 """
 
 from collections.abc import Iterable
@@ -38,6 +43,18 @@ def strip_states(states: dict[int, tuple[int, bool]]) -> dict[int, str]:
     }
 
 
+def runs(state: dict[int, str]) -> list[tuple[int, int, str]]:
+    """Consecutive frames in one state as (first, last, state), in frame order."""
+    out: list[tuple[int, int, str]] = []
+    for f in sorted(state):
+        s = state[f]
+        if out and out[-1][1] == f - 1 and out[-1][2] == s:
+            out[-1] = (out[-1][0], f, s)
+        else:
+            out.append((f, f, s))
+    return out
+
+
 class Timeline(QWidget):
     frame_picked = Signal(int)
     object_picked = Signal(str)
@@ -51,6 +68,7 @@ class Timeline(QWidget):
         self.frame = 0
         self.in_frame, self.out_frame = 0, 0
         self.strips: list[Strip] = []
+        self._runs: list[list[tuple[int, int, str]]] = []  # per strip, from set_strips
         self._drag: str | None = None  # "scrub", "in", "out"
 
     # Data ---------------------------------------------------------------------------
@@ -63,6 +81,7 @@ class Timeline(QWidget):
 
     def set_strips(self, strips: list[Strip]) -> None:
         self.strips = strips
+        self._runs = [runs(s.state) for s in strips]
         self.updateGeometry()
         self.update()
 
@@ -106,14 +125,17 @@ class Timeline(QWidget):
         p.fillRect(self.rect(), QColor("#1f1f1f"))
         cell = self.width() / self._span()
         self._paint_ruler(p, cell)
-        for i, s in enumerate(self.strips):
+        colors = {state: QColor(c) for state, c in COLORS.items()}
+        for i, (s, strip_runs) in enumerate(zip(self.strips, self._runs, strict=True)):
             y = RULER_H + GAP + i * (STRIP_H + GAP)
             p.fillRect(QRectF(0, y, self.width(), STRIP_H), QColor("#262626"))
-            tracked = QColor(s.color)
-            for f, state in s.state.items():
-                if self.first <= f <= self.last:
-                    c = tracked if state == TRACKED else QColor(COLORS[state])
-                    p.fillRect(QRectF(self.x_of(f), y, max(cell, 1.0), STRIP_H), c)
+            colors[TRACKED] = QColor(s.color)
+            for a, b, state in strip_runs:
+                a, b = max(a, self.first), min(b, self.last)
+                if a <= b:
+                    x = self.x_of(a)
+                    width = self.x_of(b) - x + max(cell, 1.0)
+                    p.fillRect(QRectF(x, y, width, STRIP_H), colors[state])
             self._marks(p, s.anchors, y, ANCHOR, top=True)
             self._marks(p, s.needs_key, y, NEEDS_KEY, top=False)
         shade = QColor(0, 0, 0, 110)
