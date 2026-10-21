@@ -24,6 +24,9 @@ SMI_QUERY = [
     "--query-gpu=name,driver_version,memory.total,compute_cap",
     "--format=csv,noheader,nounits",
 ]
+# Old drivers (472.47 seen here) do not know compute_cap and exit with an error; asking again
+# without it lets the driver row say "too old" instead of "nvidia-smi failed".
+SMI_QUERY_OLD = [SMI_QUERY[0], "--query-gpu=name,driver_version,memory.total", SMI_QUERY[2]]
 
 Run = Callable[[list[str]], str]  # runs a command, returns its stdout
 
@@ -58,10 +61,19 @@ def parse_nvidia_smi(text: str) -> list[Gpu]:
     gpus = []
     for line in text.splitlines():
         parts = [p.strip() for p in line.split(",")]
-        if len(parts) == 4 and parts[0]:
+        if len(parts) in (3, 4) and parts[0]:
             vram = int(float(parts[2])) if parts[2].replace(".", "", 1).isdigit() else 0
-            gpus.append(Gpu(parts[0], parts[1], vram, parts[3]))
+            gpus.append(Gpu(parts[0], parts[1], vram, parts[3] if len(parts) == 4 else ""))
     return gpus
+
+
+def query_gpus(run: Run) -> list[Gpu]:
+    try:
+        return parse_nvidia_smi(run(SMI_QUERY))
+    except subprocess.CalledProcessError as e:
+        if "compute_cap" not in (e.stdout or e.output or ""):
+            raise
+        return parse_nvidia_smi(run(SMI_QUERY_OLD))
 
 
 def driver_ok(version: str) -> bool:
@@ -82,7 +94,7 @@ NO_DRIVER_FIX = (
 def gpu_checks(run: Run = run_command) -> list[Check]:
     """The GPU and driver rows."""
     try:
-        gpus = parse_nvidia_smi(run(SMI_QUERY))
+        gpus = query_gpus(run)
         why = "nvidia-smi found no NVIDIA GPU"
     except FileNotFoundError:
         gpus, why = [], "No NVIDIA driver found (nvidia-smi is missing)"
@@ -96,9 +108,10 @@ def gpu_checks(run: Run = run_command) -> list[Check]:
             Check("driver", "NVIDIA driver", FAIL, why, NO_DRIVER_FIX),
         ]
     g = gpus[0]  # the engine runs on device 0
-    gpu = Check(
-        "gpu", "GPU", PASS, f"{g.name}, {round(g.vram_mb / 1024)} GB, compute {g.compute_cap}"
-    )
+    detail = f"{g.name}, {round(g.vram_mb / 1024)} GB"
+    if g.compute_cap:
+        detail += f", compute {g.compute_cap}"
+    gpu = Check("gpu", "GPU", PASS, detail)
     if driver_ok(g.driver):
         driver = Check("driver", "NVIDIA driver", PASS, g.driver)
     else:

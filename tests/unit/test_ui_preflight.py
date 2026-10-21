@@ -35,6 +35,19 @@ class FakeChecks(Checks):
         return pf.cuda_check({"adapter": "fake"})
 
 
+class OldDriverChecks(FakeChecks):
+    """The GPU box after a Windows update put back driver 472.47: driver and CUDA fail."""
+
+    def __init__(self) -> None:
+        super().__init__(driver="472.47")
+
+    def cuda(self) -> pf.Check:
+        return pf.cuda_check({"adapter": "sam3", "cuda": False, "error": "CUDA is not available"})
+
+    def weights(self, progress: W.Progress) -> pf.Check:
+        return pf.Check("weights", "SAM 3.1 weights", pf.PASS, "models (SHA-256 verified)")
+
+
 @pytest.fixture
 def share(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """An empty app folder and a stand-in checkpoint on a 'share' whose hash is expected."""
@@ -77,6 +90,23 @@ def test_panel_shows_each_check_and_how_to_fix_it(
     # A second run finds them from the hash cache.
     assert _done(panel, wait_until) == [True]
     dlg.close()
+    panel.close()
+
+
+def test_open_panel_grows_to_show_every_fix_line(qapp: QApplication, wait_until: Any) -> None:
+    """FR-APP-01: fix instructions that wrap after the panel is open are not cut off."""
+    panel = PreflightPanel(OldDriverChecks())
+    panel.show()  # Help > Preflight check: open first, then the results come in
+    assert _done(panel, wait_until) == [False]
+    assert panel.detail_labels["driver"].text() == "472.47 is too old"
+
+    def fits() -> bool:
+        fixes = [lab for lab in panel.fix_labels.values() if lab.isVisible()]
+        return len(fixes) == 2 and all(
+            lab.height() >= lab.heightForWidth(lab.width()) for lab in fixes
+        )
+
+    wait_until(fits)
     panel.close()
 
 

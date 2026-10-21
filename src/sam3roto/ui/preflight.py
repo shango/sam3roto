@@ -188,6 +188,19 @@ class PreflightPanel(QDialog):
         self.next_btn.setVisible(ok)
         if ok:
             self.next_btn.setDefault(True)
+        self._fit_height()
+
+    def _fit_height(self) -> None:
+        """Grow an open panel to the height its wrapped texts need. A dialog's minimum size
+        ignores height for width, so a fix that wraps after opening was cut off (showing does
+        fit it, so a closed panel is left alone)."""
+        lay = self.layout()
+        if lay is None or not self.isVisible():
+            return
+        lay.activate()
+        need = lay.totalHeightForWidth(self.width())
+        if need > self.height():
+            self.resize(self.width(), need)
 
     def _next(self) -> None:
         self.proceed.emit()

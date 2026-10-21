@@ -31,6 +31,21 @@ def test_old_driver_fails_with_the_minimum() -> None:
     assert pf.driver_ok("570.65") and not pf.driver_ok("570.64") and pf.driver_ok("1000.1")
 
 
+def test_driver_without_compute_cap_is_reported_as_too_old() -> None:
+    # Driver 472.47 (seen on the GPU box after a Windows update) rejects the compute_cap field.
+    def old_smi(cmd: list[str]) -> str:
+        if "compute_cap" in cmd[1]:
+            raise subprocess.CalledProcessError(
+                2, cmd, 'Field "compute_cap" is not a valid field to query.\n\n'
+            )
+        return "NVIDIA RTX A4500, 472.47, 20470\n"
+
+    gpu, driver = pf.gpu_checks(old_smi)
+    assert gpu.state == pf.PASS and gpu.detail == "NVIDIA RTX A4500, 20 GB"
+    assert driver.state == pf.FAIL and driver.detail == "472.47 is too old"
+    assert "570.65" in driver.fix
+
+
 def test_no_driver_or_no_gpu_fails() -> None:
     def missing(cmd: list[str]) -> str:
         raise FileNotFoundError(cmd[0])
