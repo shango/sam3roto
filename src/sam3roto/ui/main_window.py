@@ -1591,6 +1591,13 @@ class MainWindow(QMainWindow):
             on_frame = "stale" if here[1] else ("empty" if here[0] == 0 else "mask")
         act = self.tools.checkedAction()
         running = self.job is not None
+        clicks = 0
+        if sel is not None:
+            clicks = sum(
+                1
+                for p in self.log.active()
+                if p.obj == sel.id and p.frame == self.frame and p.kind in CLICKS
+            )
         return GuideState(
             project=True,
             engine=self._phase,
@@ -1604,6 +1611,7 @@ class MainWindow(QMainWindow):
             masked=sum(1 for a, s in states.values() if a and not s),
             stale=sum(1 for _, s in states.values() if s),
             on_frame=on_frame,
+            clicks=clicks,
             prompting=self._prompting,
             load_left=self._load_left,
             job=self._job_dir if running else "",
